@@ -200,6 +200,7 @@ def test_thread_start_params():
     assert build_thread_start_params(ROOT, "gpt-6.2-sol", "指示", NATIVE) == {
         "cwd": str(ROOT),
         "model": "gpt-6.2-sol",
+        "serviceTier": "priority",
         "developerInstructions": "指示",
         "approvalPolicy": "never",
         "ephemeral": True,

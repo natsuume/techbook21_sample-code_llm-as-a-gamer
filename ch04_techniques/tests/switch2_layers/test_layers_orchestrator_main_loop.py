@@ -1222,9 +1222,14 @@ def test_session_usage_is_the_latest_assistant_line_not_the_largest(tmp_path):
     assert "## 時刻" in text_of(inputs_of(fake, 0)[1])
 
 
+SYNC_HANDOFF_SETTINGS = OrchestratorMainLoopSettings(
+    async_handoff=False, close_grace_s=0.01
+)
+
+
 def test_usage_over_the_threshold_sends_the_handoff_request(tmp_path):
     fake = FakeClaude([[Reply(calls=(110_000, 121_000)), Hang()]])
-    harness = make_harness(tmp_path, fake)
+    harness = make_harness(tmp_path, fake, settings=SYNC_HANDOFF_SETTINGS)
     harness.start()
     assert wait_until(lambda: len(inputs_of(fake, 0)) == 2)
     harness.finish()
@@ -1257,7 +1262,7 @@ def test_rotate_tokens_comes_from_the_settings(tmp_path):
     harness = make_harness(
         tmp_path,
         fake,
-        settings=OrchestratorMainLoopSettings(rotate_tokens=4000, close_grace_s=0.01),
+        settings=dataclasses.replace(SYNC_HANDOFF_SETTINGS, rotate_tokens=4000),
     )
     harness.start()
     assert wait_until(lambda: len(inputs_of(fake, 0)) == 2)
@@ -1267,7 +1272,12 @@ def test_rotate_tokens_comes_from_the_settings(tmp_path):
 
 def test_handoff_then_a_new_session_starts_with_the_handoff(tmp_path):
     fake = FakeClaude()
-    harness = make_harness(tmp_path, fake, initial_instruction="冒険を始める")
+    harness = make_harness(
+        tmp_path,
+        fake,
+        settings=SYNC_HANDOFF_SETTINGS,
+        initial_instruction="冒険を始める",
+    )
 
     def write_handoff(process: FakeClaudeProcess) -> None:
         (harness.root / "notes" / "handoff.md").write_text(
@@ -1343,7 +1353,7 @@ def test_usage_starts_from_zero_in_a_new_session(tmp_path):
 
 def test_handoff_that_times_out_still_rotates(tmp_path):
     fake = FakeClaude([[Reply(calls=(130_000,)), Hang()], [Hang()]])
-    harness = make_harness(tmp_path, fake)
+    harness = make_harness(tmp_path, fake, settings=SYNC_HANDOFF_SETTINGS)
     harness.start()
     assert wait_until(lambda: len(inputs_of(fake, 0)) == 2)
     advance_after_send(harness, 120.0)
@@ -1713,7 +1723,9 @@ def test_handoff_request_also_waits_for_the_actions_and_a_frame_after_them(
 ):
     controller = FakeController(runs=[RUNNING_RUN])
     fake = FakeClaude([[Reply(calls=(130_000,)), Hang()]])
-    harness = make_harness(tmp_path, fake, controller=controller)
+    harness = make_harness(
+        tmp_path, fake, settings=SYNC_HANDOFF_SETTINGS, controller=controller
+    )
     harness.start()
     assert wait_until(lambda: controller.applied == [DECISION])
     main_loop_reads_again(harness)
@@ -1777,7 +1789,9 @@ def test_first_input_after_the_handoff_is_sent_without_waiting(tmp_path):
             [Hang()],
         ]
     )
-    harness = make_harness(tmp_path, fake, controller=controller)
+    harness = make_harness(
+        tmp_path, fake, settings=SYNC_HANDOFF_SETTINGS, controller=controller
+    )
     harness.start()
     assert wait_until(lambda: len(inputs_of(fake, 1)) == 1)
     harness.finish()
@@ -2278,7 +2292,7 @@ def test_events_of_an_input_answered_by_an_error_result_are_carried(tmp_path):
 
 def test_error_result_of_the_handoff_request_still_rotates(tmp_path):
     fake = FakeClaude([[Reply(calls=(130_000,)), ErrorReply()], [Hang()]])
-    harness = make_harness(tmp_path, fake)
+    harness = make_harness(tmp_path, fake, settings=SYNC_HANDOFF_SETTINGS)
     harness.start()
     assert wait_until(lambda: len(inputs_of(fake, 1)) == 1)
     harness.finish()
@@ -2581,7 +2595,7 @@ def test_session_factory_usage_over_the_threshold_sends_the_handoff_without_imag
             [[]],
         ]
     )
-    harness = make_harness(tmp_path, FakeClaude())
+    harness = make_harness(tmp_path, FakeClaude(), settings=SYNC_HANDOFF_SETTINGS)
     use_session_factory(harness, factory)
     harness.start()
     assert wait_until(lambda: len(factory.sent(1)) == 1)
@@ -2713,7 +2727,7 @@ def test_session_factory_session_end_of_the_handoff_request_still_rotates(tmp_pa
     factory = FakeSessionFactory(
         [[reply_events(tokens=130_000), [SessionEnded()]], [[]]]
     )
-    harness = make_harness(tmp_path, FakeClaude())
+    harness = make_harness(tmp_path, FakeClaude(), settings=SYNC_HANDOFF_SETTINGS)
     use_session_factory(harness, factory)
     harness.start()
     assert wait_until(lambda: len(factory.sent(1)) == 1)
@@ -2830,3 +2844,159 @@ def test_frames_guide_text_is_the_last_section_of_each_input(tmp_path):
     harness.finish()
     for sent in factory.sent(0):
         assert sent.text.endswith(f"## 古いフレーム\n{guide}")
+
+
+def deliver(session, events):
+    for event in events:
+        session._events.put(event)
+
+
+def test_async_handoff_delivers_late_summary_once_while_play_continues(tmp_path):
+    harness = make_harness(tmp_path, FakeClaude(), initial_instruction="城に向かう")
+    factory = FakeSessionFactory([[reply_events(tokens=130_000), []], [[], [], []]])
+    use_session_factory(harness, factory)
+    harness.start()
+    try:
+        assert wait_until(
+            lambda: len(factory.sent(1)) == 1 and len(factory.sent(0)) == 2
+        )
+        opening = factory.sent(1)[0]
+        assert (
+            opening.images and "城に向かう" in opening.text and "S1 T1" in opening.text
+        )
+        assert not factory.sent(0)[1].images
+        assert not factory.sessions[0].close_grace
+
+        deliver(factory.sessions[0], reply_events("城門を確認済み\n```json\n{}\n```"))
+        assert wait_until(lambda: factory.sessions[0].close_grace)
+        deliver(factory.sessions[1], reply_events())
+        assert wait_until(lambda: len(factory.sent(1)) == 2)
+        assert "セッション 1 終了時点" in factory.sent(1)[1].text
+        assert "城門を確認済み" in factory.sent(1)[1].text
+        assert "城門を確認済み" in (harness.root / "notes/handoff.md").read_text()
+        deliver(factory.sessions[1], reply_events())
+        assert wait_until(lambda: len(factory.sent(1)) == 3)
+        assert "城門を確認済み" not in factory.sent(1)[2].text
+    finally:
+        harness.finish()
+    assert harness.parser.calls == [VALID_TEXT] * 3
+    assert all(session.close_grace == [0.01] for session in factory.sessions)
+    assert [
+        r["outcome"] for r in turns_rows(harness.root) if r["kind"] == "handoff"
+    ] == ["handoff"]
+
+
+@pytest.mark.parametrize(
+    "events,outcome",
+    [
+        ([], "timeout"),
+        (reply_events('{"actions":[{"type":"press","buttons":["HOME"]}]}'), "invalid"),
+        ([TurnResult(is_error=True)], "error_result"),
+        ([SessionEnded()], "exited"),
+    ],
+)
+def test_async_handoff_failures_preserve_notes_and_play(tmp_path, events, outcome):
+    harness = make_harness(
+        tmp_path,
+        FakeClaude(),
+        settings=OrchestratorMainLoopSettings(turn_timeout_s=0.3, close_grace_s=0.01),
+    )
+    note = harness.root / "notes/handoff.md"
+    note.write_text("以前の記録")
+    factory = FakeSessionFactory([[reply_events(tokens=130_000), events], [[]]])
+    use_session_factory(harness, factory)
+    harness.start()
+    try:
+        assert wait_until(
+            lambda: len(factory.sent(1)) == 1 and factory.sessions[0].close_grace
+        )
+        deliver(factory.sessions[1], reply_events())
+        assert wait_until(lambda: len(factory.sent(1)) == 2)
+    finally:
+        harness.finish()
+    assert harness.parser.calls == [VALID_TEXT] * 2
+    assert not harness.reasons
+    assert note.read_text() == "以前の記録"
+    assert [
+        r["outcome"] for r in turns_rows(harness.root) if r["kind"] == "handoff"
+    ] == [outcome]
+
+
+def test_overlapping_rotations_cancel_old_summary_and_keep_recent_decisions(tmp_path):
+    harness = make_harness(tmp_path, FakeClaude())
+    factory = FakeSessionFactory([[reply_events(tokens=130_000), []], [[]], [[]]])
+    use_session_factory(harness, factory)
+    harness.start()
+    try:
+        assert wait_until(
+            lambda: len(factory.sent(1)) == 1 and len(factory.sent(0)) == 2
+        )
+        deliver(factory.sessions[1], reply_events(tokens=130_000))
+        assert wait_until(lambda: len(factory.sent(2)) == 1)
+        assert len(factory.sent(1)) == 1
+        assert "S2 T1" in factory.sent(2)[0].text
+        assert wait_until(lambda: factory.sessions[0].close_grace)
+    finally:
+        harness.finish()
+    assert not (harness.root / "notes/handoff.md").exists()
+    assert sorted(r["session"] for r in end_rows(harness.root)) == [1, 2, 3]
+
+
+def test_stop_during_async_handoff_closes_both_sessions(tmp_path):
+    harness = make_harness(tmp_path, FakeClaude())
+    factory = FakeSessionFactory([[reply_events(tokens=130_000), []], [[]]])
+    use_session_factory(harness, factory)
+    harness.start()
+    try:
+        assert wait_until(
+            lambda: len(factory.sent(1)) == 1 and len(factory.sent(0)) == 2
+        )
+    finally:
+        harness.finish()
+    assert all(session.close_grace == [0.01] for session in factory.sessions)
+    assert [
+        r["outcome"] for r in turns_rows(harness.root) if r["kind"] == "handoff"
+    ] == ["stopped"]
+
+
+def test_newer_handoff_note_survives_late_background_response(tmp_path):
+    harness = make_harness(tmp_path, FakeClaude())
+    factory = FakeSessionFactory([[reply_events(tokens=130_000), []], [[]]])
+    use_session_factory(harness, factory)
+    harness.start()
+    try:
+        assert wait_until(
+            lambda: len(factory.sent(1)) == 1 and len(factory.sent(0)) == 2
+        )
+        note = harness.root / "notes/handoff.md"
+        note.write_text("現担当が確認した階")
+        deliver(factory.sessions[0], reply_events("前の階\n```json\n{}\n```"))
+        assert wait_until(lambda: factory.sessions[0].close_grace)
+        deliver(factory.sessions[1], reply_events())
+        assert wait_until(lambda: len(factory.sent(1)) == 2)
+        assert "前の階" not in factory.sent(1)[1].text
+        assert note.read_text() == "現担当が確認した階"
+    finally:
+        harness.finish()
+
+
+def test_blocked_handoff_write_does_not_block_rotation_or_stop(tmp_path, monkeypatch):
+    factory = FakeSessionFactory([[reply_events(tokens=130_000)], [[]]])
+    original_send = FakeMainLoopSession.send_turn_in_background
+    blocked = threading.Event()
+
+    def send(session, text, images):
+        if session.number == 1 and session.sent:
+            blocked.set()
+            return PendingSend()
+        return original_send(session, text, images)
+
+    monkeypatch.setattr(FakeMainLoopSession, "send_turn_in_background", send)
+    harness = make_harness(tmp_path, FakeClaude())
+    use_session_factory(harness, factory)
+    harness.start()
+    try:
+        assert blocked.wait(WAIT_LIMIT_S) and wait_until(lambda: factory.sent(1))
+    finally:
+        harness.finish()
+    assert factory.calls.count(("close", 1)) == factory.calls.count(("close", 2)) == 1

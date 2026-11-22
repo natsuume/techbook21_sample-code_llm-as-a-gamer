@@ -29,7 +29,7 @@ from switch2_layers.orchestrator.turn_input import (
 # Claude 版の文を直すときは、この値も直す)
 CLAUDE_TEXT_DIGESTS = {
     "orchestrator_instructions": "491e7e38ee6d33e23d700ca1ae71552ab5392af02015baa071a02c73c04c8fd1",
-    "delegate_instructions": "7d293348929f31a3f984c23b7eaaa8df349742eaca4d7ad39fc5fe3fca789874",
+    "delegate_instructions": "92b8a90e42e97e580ec2b4e37ad63e88a388361ec638aaeb7f690227d19a5de0",
     "handoff_request_text": "bf960eb129a95ed47aefa7ff5d7256477b45d7bf825abe571e11ba231c5e16e1",
     "FRAMES_GUIDE_TEXT": "952200646abcb646e44348cc39e275663f0b0b73c1a0844ee7212189070b03bb",
     "NONE_TEXT": "cf1211da3395d196a83a4f766b81009a7cc17ad65160fcc9dfe6569f57a9fc7b",

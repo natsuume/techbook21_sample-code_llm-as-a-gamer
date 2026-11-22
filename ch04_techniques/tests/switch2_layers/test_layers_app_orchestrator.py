@@ -32,7 +32,10 @@ from switch2_layers.app import (
     monitor_loop_failure_reason,
 )
 from switch2_layers.deep.fake_deep import FakeDeepRunner
-from switch2_layers.hardware.capture_source import LatestCapture
+from switch2_layers.hardware.capture_source import (
+    LatestCapture,
+    RestartableCaptureReader,
+)
 from switch2_layers.middle.fake_middle import FakeMiddleAnalyzer
 from switch2_layers.middle.system_screen_middle import (
     FAKE_DONE_OUTPUT,
@@ -1121,19 +1124,172 @@ def test_delegate_loop_failure_reason():
     )
 
 
+def test_web_safety_review_at_start_and_during_play(tmp_path):
+    sender = FakeSender()
+    live = LiveTrial()
+    live.update(usb_1p_confirmed=True)
+    press = '操作する。\n```json\n{"actions":[{"type":"press","buttons":["X"],"seconds":4.0},{"type":"press","buttons":["Y"]}]}\n```'
+    claude = RepeatingClaude([press, HOME_REPLY, WAIT_REPLY])
+    answered = set()
+    safety = UnsafeWhen(
+        lambda: (
+            not claude.processes
+            or (2 not in answered and sender.pressed("X"))
+            or sender.pressed("HOME")
+        )
+    )
+    parts = orchestrator_parts(tmp_path, sender, claude, safety=safety)
+
+    def answer():
+        state = live.snapshot()
+        if not state.safety_alert or state.safety_alert_id in answered:
+            return False
+        alert_id = state.safety_alert_id
+        assert state.safety_alert.jpeg.startswith(b"\xff\xd8")
+        assert state.safety_alert.probabilities == {"online": 0.9}
+        if alert_id == 1:
+            assert not claude.processes
+        else:
+            assert sender.reports[-1] == NEUTRAL_REPORT
+        count = len(sender.reports)
+        time.sleep(0.3)
+        assert len(sender.reports) == count
+        answered.add(alert_id)
+        assert live.answer_safety_review(alert_id, resume=alert_id < 3)
+        return False
+
+    reason, root = run_orchestrator(
+        delegate_settings(tmp_path), dataclasses.replace(parts, live=live), answer
+    )
+    assert reason == unsafe_screen_reason("online")
+    assert answered == {1, 2, 3}
+    assert sender.pressed("X") and not sender.pressed("Y")
+    decisions = [
+        r["decision"]
+        for r in read_rows(root / "run.jsonl")
+        if r["event"] == "safety_review"
+    ]
+    assert decisions == ["continue", "continue", "stop"]
+
+
 def test_delegate_mode_with_layers_parts_is_an_error(tmp_path):
     with pytest.raises(ValueError):
         LayersApp(delegate_settings(tmp_path), advisor_parts())
     assert not (tmp_path / "runs").exists()
 
 
+def test_web_capture_reopens_and_resumes_with_fresh_frames(tmp_path):
+    live = LiveTrial()
+    live.update(usb_1p_confirmed=True)
+    sender = FakeSender()
+    allow_frames = threading.Event()
+    captures = []
+
+    class Capture:
+        def __init__(self):
+            assert not captures or captures[-1].closed
+            self.first = not captures
+            captures.append(self)
+            self.closed = self.ended = False
+            self.lock = threading.Lock()
+            self.latest_frame = self
+            self.t = None
+            self.nv12 = FakeFrameReader().nv12
+
+        def latest_time(self):
+            if (self.first and not sender.pressed("X")) or allow_frames.is_set():
+                self.t = time.monotonic()
+            return self.t
+
+        def latest(self):
+            return self.nv12
+
+        def close(self):
+            assert not self.closed
+            self.closed = True
+
+    reader = RestartableCaptureReader(Capture)
+    hold = '```json\n{"actions":[{"type":"press","buttons":["X"],"seconds":4},{"type":"press","buttons":["Y"]}]}\n```'
+    claude = RepeatingClaude([hold, HOME_REPLY, WAIT_REPLY])
+    parts = dataclasses.replace(
+        orchestrator_parts(tmp_path, sender, claude), live=live, frame_reader=reader
+    )
+
+    def restore():
+        if live.snapshot().capture_attempt and not allow_frames.is_set():
+            assert sender.reports[-1] == NEUTRAL_REPORT
+            count = len(sender.reports)
+            time.sleep(0.2)
+            assert len(sender.reports) == count
+            allow_frames.set()
+        return sender.pressed("HOME")
+
+    try:
+        reason, root = run_orchestrator(delegate_settings(tmp_path), parts, restore)
+    finally:
+        reader.close()
+    assert reason == REASON_INTERRUPTED
+    assert len(captures) == 2 and all(c.closed for c in captures)
+    assert allow_frames.is_set() and sender.pressed("HOME") and not sender.pressed("Y")
+    state = live.snapshot()
+    assert state.session_number == 1 and state.capture_attempt == 0
+    assert state.main_images and all(
+        t > state.capture_since for t, _ in state.main_images
+    )
+    events = [
+        r for r in read_rows(root / "run.jsonl") if r["event"].startswith("capture_")
+    ]
+    assert [r["event"] for r in events] == ["capture_reconnect", "capture_restored"]
+    assert events[0]["reason"] == "no new frame for 2 seconds"
+
+
+def test_web_safety_resume_discards_in_flight_jev_action(tmp_path):
+    sender = FakeSender()
+    live = LiveTrial()
+    live.update(usb_1p_confirmed=True)
+    resumed = threading.Event()
+    jev = ChoosingJev(["press_x", "none"], before_answer=lambda: resumed.wait(5))
+    parts = orchestrator_parts(
+        tmp_path,
+        sender,
+        RepeatingClaude([DELEGATE_START_REPLY, WAIT_REPLY]),
+        monitor=jev,
+        safety=UnsafeWhen(lambda: jev.count > 0 and not resumed.is_set()),
+    )
+
+    def resume():
+        state = live.snapshot()
+        if state.safety_alert and not resumed.is_set():
+            assert live.answer_safety_review(state.safety_alert_id, resume=True)
+            resumed.set()
+        return state.decision is not None and state.decision.chosen == "none"
+
+    reason, root = run_orchestrator(
+        delegate_settings(tmp_path), dataclasses.replace(parts, live=live), resume
+    )
+    assert reason == REASON_INTERRUPTED
+    assert resumed.is_set() and jev.count >= 2 and not sender.pressed("X")
+    records = read_rows(root / "orchestrator" / "delegate.jsonl")
+    assert records[0]["chosen"] == "press_x" and records[0]["handling"] == "ignored"
+
+
 def test_live_trial_observes_applied_updates_and_real_jev_input_and_stops(tmp_path):
     live = LiveTrial()
     sent = []
     update = 'タスクを変更する。\n```json\n{"delegate":{"action":"update","tasks":["前に進む"]}}\n```'
-    claude = RepeatingClaude([DELEGATE_START_REPLY, update, WAIT_REPLY])
+    confirmed = '左端は USB の 1P。\n```json\n{"controller_check":"usb_first"}\n```'
+    claude = RepeatingClaude(
+        [DELEGATE_START_REPLY, confirmed, DELEGATE_START_REPLY, update, WAIT_REPLY]
+    )
     jev = ChoosingJev(["press_x"], before_answer=lambda: sent.append(live.snapshot()))
-    parts = orchestrator_parts(tmp_path, FakeSender(), claude, monitor=jev)
+    sender = FakeSender()
+    parts = orchestrator_parts(
+        tmp_path,
+        sender,
+        claude,
+        monitor=jev,
+        initial_instruction="展示用のソフトを起動",
+    )
 
     def stop_after_decision():
         state = live.snapshot()
@@ -1154,15 +1310,93 @@ def test_live_trial_observes_applied_updates_and_real_jev_input_and_stops(tmp_pa
     assert live.stop_requested.is_set()
     assert reason == REASON_INTERRUPTED
     state = live.snapshot()
+    assert state.usb_1p_confirmed and sender.pressed("B")
+    inputs = [input_text(message) for message in claude.first_inputs()]
+    assert all("展示用のソフトを起動" not in text for text in inputs[:2])
+    assert "ゲーム開始前の USB 1P 確認" in inputs[0]
+    assert "展示用のソフトを起動" in inputs[2]
+    turns = read_rows(root / "orchestrator" / "turns.jsonl")
+    assert [row["outcome"] for row in turns[:3]] == ["invalid", "applied", "applied"]
     assert not state.delegated
     assert not state.main_thinking
     assert any(line.startswith("- タスク　") for line in state.changes)
+    assert state.recent_frames and state.main_images
+    assert "press_x" in state.macros and "追加　press_x" in state.macro_changes
+    assert state.macro_descriptions["press_x"] == "X を押して攻撃する"
+    _, count, history = live.snapshot_with_history(0)
+    assert count == len(history) and history[-1]["action"] == state.decision.chosen
+    assert live.snapshot_with_history(count)[2] == []
     assert state.message
     assert all(s.jev_thinking and s.delegated for s in sent)
     assert [jpeg for s in sent for _, jpeg in s.images] == [
         image.jpeg for image in jev.images
     ]
     assert_stopped_without_phases(root, REASON_INTERRUPTED)
+
+
+def test_switch_preempts_play_and_closes_software_before_stopping(tmp_path):
+    live = LiveTrial("ソフトA")
+    live.update(usb_1p_confirmed=True)
+    close_steps = ("game", "target_running", "close_selected", "closed")
+
+    class SwitchingClaude(FakeClaude):
+        def start(self, args, **kwargs):
+            process = super().start(args, **kwargs)
+            if len(self.processes) == 2:
+                process.replies = [
+                    '```json\n{"software_close":"' + step + '"}\n```'
+                    for step in close_steps
+                ]
+            return process
+
+    claude = SwitchingClaude([DELEGATE_START_REPLY])
+    jev = ChoosingJev(
+        ["press_x"], before_answer=lambda: live.close_game_requested.wait(5)
+    )
+    sender = FakeSender()
+    parts = orchestrator_parts(tmp_path, sender, claude, monitor=jev)
+
+    def request_switch():
+        if len(claude.first_inputs()) >= 2 and jev.count:
+            live.close_game_requested.set()
+        return False
+
+    reason, root = run_orchestrator(
+        delegate_settings(tmp_path),
+        dataclasses.replace(parts, live=live),
+        request_switch,
+    )
+    assert reason == REASON_INTERRUPTED
+    assert live.snapshot().software_closed and not live.snapshot().delegated
+    assert live.snapshot().session_number == 2
+    assert all(
+        "対象は「ソフトA」" in input_text(msg) for msg in claude.processes[1].inputs
+    )
+    presses = [
+        button
+        for report in sender.reports
+        for button in ("HOME", "X", "A")
+        if has_button(report, button)
+    ]
+    assert presses == ["HOME", "X", "A"]
+    assert "delegate_end" in run_events(root)
+    assert not any(
+        row["source"] == "delegate" for row in read_rows(root / "operations.jsonl")
+    )
+
+
+def test_switch_during_startup_stops_if_the_old_title_cannot_be_identified(tmp_path):
+    live = LiveTrial("ソフトA")
+    live.close_game_requested.set()
+    claude = RepeatingClaude(['```json\n{"software_close":"unidentified"}\n```'])
+    sender = FakeSender()
+    parts = orchestrator_parts(tmp_path, sender, claude)
+    reason, _ = run_orchestrator(
+        delegate_settings(tmp_path), dataclasses.replace(parts, live=live)
+    )
+    assert "終了対象のソフトを特定できません" in reason
+    assert not live.snapshot().software_closed
+    assert not sender.pressed("X") and not sender.pressed("A")
 
 
 def test_extract_live_explanation_splits_only_at_fenced_json_line():
@@ -1174,84 +1408,34 @@ def test_extract_live_explanation_splits_only_at_fenced_json_line():
     assert _extract_live_explanation('```json\n{"actions":[]}\n```') == ""
 
 
-def test_live_window_request_close_and_refresh_survive_errors():
-    import queue
-
-    from switch2_layers.orchestrator.live_trial import LiveSnapshot
-    from switch2_layers.orchestrator.live_window import LiveWindow
-
-    class FakeWidget:
-        def __init__(self, width=400, height=300):
-            self._width = width
-            self._height = height
-            self.configured = []
-            self.children = []
-            self.coords_calls = []
-
-        def configure(self, **kwargs):
-            self.configured.append(kwargs)
-
-        def winfo_width(self):
-            return self._width
-
-        def winfo_height(self):
-            return self._height
-
-        def winfo_children(self):
-            return list(self.children)
-
-        def coords(self, *args):
-            self.coords_calls.append(args)
-
-        def itemconfigure(self, *args, **kwargs):
-            self.configured.append(kwargs)
-
-    class FakeRoot:
-        def __init__(self):
-            self.quit_called = 0
-            self.after_calls = []
-
-        def quit(self):
-            self.quit_called += 1
-
-        def after(self, ms, callback):
-            self.after_calls.append((ms, callback))
-
-    window = object.__new__(LiveWindow)
-    window.root = FakeRoot()
-    window.count_game_overs = True
-    window.trial = LiveTrial()
-    window.worker = None
-    window.finished = queue.SimpleQueue()
-    window.ended = None
-    window.closing = False
-    window.close_requested = threading.Event()
-    window.previous = None
-    window.video_size = (0, 0)
-    window.thumb_width = 0
-    window.metrics = FakeWidget()
-    window.stop_button = FakeWidget()
-    window.start_button = FakeWidget()
-    window.input = FakeWidget()
-    window.status = FakeWidget()
-    window.video = FakeWidget()
-    window.video_item = 1
-    window.video_hint = 2
-    window.images = FakeWidget()
-    window.image_heading = FakeWidget()
-
-    # 壊れた JPEG でも draw_images が落ちないこと
-    window.draw_images(LiveSnapshot(images=((1.0, b"invalid-jpeg"),), request_t=1.0))
-
-    # 描画中に例外が起きても refresh のタイマーが止まらないこと
-    window.draw_agents = lambda *_args: (_ for _ in ()).throw(RuntimeError("boom"))
-    window.refresh()
-    assert len(window.root.after_calls) == 1
-
-    # request_close は直接 quit せず、次の refresh で安全に終了すること
-    window.request_close()
-    assert window.root.quit_called == 0
-    window.refresh()
-    assert window.closing
-    assert window.root.quit_called == 1
-    assert len(window.root.after_calls) == 1
+@pytest.mark.parametrize("game_switch", [False, True])
+def test_live_direct_exhibit_records_sent_input_and_classifies_once(
+    tmp_path, game_switch
+):
+    live = LiveTrial("ダンジョン", skip_controller_check=game_switch)
+    if not game_switch:
+        live.update(usb_1p_confirmed=True)
+    claude = RepeatingClaude(
+        ["展示ジャンル：ターン制\n節目：地下2階に到着。\n" + HOME_REPLY, WAIT_REPLY]
+    )
+    sender = FakeSender()
+    parts = orchestrator_parts(
+        tmp_path, sender, claude, initial_instruction="ダンジョンを進める"
+    )
+    reason, _ = run_orchestrator(
+        delegate_settings(tmp_path),
+        dataclasses.replace(parts, live=live),
+        stop_when=lambda: len(claude.first_inputs()) >= 2,
+    )
+    assert reason == REASON_INTERRUPTED
+    assert sender.pressed("HOME")
+    assert live.snapshot().genre == "ターン制"
+    assert [text for _, text in live.snapshot().milestones] == ["地下2階に到着。"]
+    inputs = [input_text(message) for message in claude.first_inputs()]
+    assert "ゲーム開始前の USB 1P 確認" not in inputs[0]
+    assert "ダンジョンを進める" in inputs[0]
+    assert ("コントローラーの再確認は省略" in inputs[0]) == game_switch
+    assert "展示ジャンル" in inputs[0] and "展示ジャンル" not in inputs[1]
+    entry = live.main_history(0)[1][0]
+    assert entry["comment"] == "HOME メニューを開く。"
+    assert entry["inputs"] == (("HOME", 1),)

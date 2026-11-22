@@ -81,7 +81,7 @@ MainLoopSessionEvent = (
 class MainLoopSession(Protocol):
     """主ループのエージェントのセッション 1 つ (エージェントの子プロセス 1 つ)。
 
-    start・send_turn_in_background・read・close は 1 つのスレッド (主ループ) から呼ぶ。
+    同じセッションの各操作は直列に行う。非同期の引き継ぎでは交代後の所有権をワーカーに移す。
     """
 
     def start(self) -> None:

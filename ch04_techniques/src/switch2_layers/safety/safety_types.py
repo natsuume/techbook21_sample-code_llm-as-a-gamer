@@ -30,6 +30,14 @@ class SafetyAnswer:
     usage: object | None = None
 
 
+@dataclass(frozen=True)
+class SafetyDetection:
+    reason: str
+    frame_t: float
+    probabilities: dict[str, float]
+    jpeg: bytes
+
+
 class SafetyChecker(Protocol):
     """画面が安全の問いのそれぞれの画面である確率と、照合の選択肢ごとの確率を返すもの。
 

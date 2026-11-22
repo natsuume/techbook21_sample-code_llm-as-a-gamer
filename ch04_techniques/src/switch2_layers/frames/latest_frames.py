@@ -125,10 +125,12 @@ class LatestFrames:
         except OSError:
             logger.warning("failed to replace the latest frames", exc_info=True)
 
-    def snapshot(self) -> tuple[LatestFrame, ...]:
+    def snapshot(self, *, since: float | None = None) -> tuple[LatestFrame, ...]:
         """今持っている画像を、新しい順のタプルで返す (n 番目が frames/latest/<n>.jpg と同じ画像)。無ければ空のタプル。
 
         同じ時点の画像をまとめて返す (ロックの中で写す)。ファイルは読まない。
         """
         with self._lock:
+            if since is not None:
+                return tuple(frame for frame in self._frames if frame.t > since)
             return self._frames

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>委任型ライブモニター</title>
+  <link rel="stylesheet" href="/monitor.css">
+  <script src="/monitor.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="identity">
+      <h1 id="game-title"><span id="game-phase" hidden></span><span id="game-name-display">ゲームプレイ展示</span></h1>
+    </div>
+    <div id="control-owner" role="status" hidden><span>操作担当</span><strong id="owner-name"></strong></div>
+    <span id="session-metric" hidden>セッション <strong id="session-number"></strong></span>
+    <div class="header-detail">
+      <div class="metrics" hidden>
+        <span>経過 <strong id="elapsed">00:00:00</strong></span>
+        <span id="game-over-metric">ゲームオーバー <strong id="game-overs">0</strong></span>
+      </div>
+      <span id="status" role="status">接続中</span>
+    </div>
+    <button id="open-start" aria-haspopup="dialog" hidden disabled>試行を開始</button>
+    <button id="show-tools" popovertarget="exhibit-tools">展示操作</button>
+    <div id="exhibit-tools" popover>
+      <label for="layout">展示レイアウト</label>
+      <select id="layout">
+        <option value="auto">自動（ジャンル推定）</option>
+        <option value="direct">直接操作</option>
+        <option value="delegate">Jev 連携</option>
+      </select>
+      <small id="layout-detail" aria-live="polite"></small>
+      <button id="open-switch" aria-haspopup="dialog" hidden disabled>ゲームを切り替え</button>
+      <button id="stop" popovertarget="exhibit-tools" popovertargetaction="hide" hidden disabled>試行を終了</button>
+      <label for="adjustments">Jev の入力調整（実験）</label>
+      <input id="adjustments" type="checkbox" disabled>
+      <label for="conditions">Jev の条件付き候補（実験）</label>
+      <input id="conditions" type="checkbox" disabled>
+      <label for="execution-conditions">Jev の実行条件で繰り上げ（実験）</label>
+      <input id="execution-conditions" type="checkbox" disabled>
+      <label for="theme">画面の配色</label>
+      <select id="theme">
+        <option value="auto">自動</option>
+        <option value="light">ライト</option>
+        <option value="dark">ダーク</option>
+      </select>
+    </div>
+  </header>
+  <main>
+    <p id="error" role="alert" hidden></p>
+    <div class="exhibit">
+      <div class="upper">
+        <section class="screen" aria-label="キャプチャー映像">
+          <video id="preview" aria-label="ゲーム映像" autoplay muted playsinline hidden></video><span id="preview-hint">映像待機中</span>
+        </section>
+        <section class="panel delegate-view" aria-label="Jev への指示と登録マクロ">
+          <div class="briefing">
+            <section class="brief-block">
+              <h3>Jev への指示</h3>
+              <div class="brief-scroll" tabindex="0">
+                <div id="tasks">委任待ち</div>
+              </div>
+            </section>
+            <section class="brief-block">
+              <h3>登録マクロ <span id="macro-count">0 件</span></h3>
+              <div class="brief-scroll" id="macros" tabindex="0">登録なし</div>
+            </section>
+            <section class="brief-block change-log">
+              <h3>指示・マクロの更新履歴</h3>
+              <div class="brief-scroll" id="changes" tabindex="0">更新待ち</div>
+            </section>
+          </div>
+        </section>
+        <section class="panel direct-view" aria-label="攻略の記録">
+          <div class="briefing direct-briefing">
+            <section class="brief-block">
+              <h3>攻略メモ <span id="note-time"></span></h3>
+              <div id="exhibit-note" class="brief-scroll" tabindex="0"></div>
+            </section>
+            <section class="brief-block">
+              <h3>探索の節目</h3>
+              <div id="milestones" class="brief-scroll" tabindex="0"></div>
+            </section>
+          </div>
+        </section>
+      </div>
+      <div class="agents">
+        <section class="input-batch jev-batch delegate-view" aria-labelledby="jev-batch-label">
+          <h3 id="jev-batch-label">Jev に渡した画像 <span id="jev-count">0 枚</span></h3>
+          <div class="batch-frames" id="jev-frames" tabindex="0"></div>
+        </section>
+        <section class="panel delegate-view" id="jev-panel">
+          <div class="agent-summary">
+            <div class="agent-id"><h2>Jev</h2><span class="agent-role">操作を選ぶ</span><span class="owner-label">操作権あり</span></div>
+            <div class="current-time"><span id="jev-status">状態</span><strong><span id="jev-current">待機</span><small hidden> 秒</small></strong></div>
+            <div class="previous-time"><span>前回の思考</span><strong><span id="jev-previous">—</span><small hidden> 秒</small></strong></div>
+          </div>
+          <div class="panel-body" tabindex="0" aria-label="Jev の決定">
+            <div class="history-caption"><p id="decision-empty">委任待ち</p><p id="request-time"></p></div>
+            <ol id="decision-history" aria-label="Jev の操作履歴（新しい順）"></ol>
+          </div>
+        </section>
+        <section class="panel direct-view moves-panel" aria-labelledby="moves-heading">
+          <h2 id="moves-heading">これまでの手</h2>
+          <div class="panel-body" tabindex="0">
+            <p id="moves-empty">最初の操作を待っています</p>
+            <ol id="main-history" aria-label="直接操作の履歴（新しい順）"></ol>
+          </div>
+        </section>
+        <section class="input-batch main-batch" aria-labelledby="main-batch-label">
+          <h3 id="main-batch-label"><span id="main-batch-name"></span> に渡した画像 <span id="main-count">0 枚</span></h3>
+          <div class="batch-frames" id="main-frames" tabindex="0"></div>
+        </section>
+        <section class="panel" id="main-panel">
+          <div class="agent-summary">
+            <div class="agent-id"><h2 id="main-agent">{{agent_label}}</h2><span class="agent-role">方針を決める</span><span class="owner-label">操作権あり</span></div>
+            <div class="current-time"><span id="main-status">状態</span><strong><span id="main-current">待機</span><small hidden> 秒</small></strong></div>
+            <div class="previous-time"><span>前回の思考</span><strong><span id="main-previous">—</span><small hidden> 秒</small></strong></div>
+          </div>
+          <div class="panel-body" tabindex="0" aria-labelledby="main-agent">
+            <p class="model-detail"><strong class="direct-view">今の判断</strong><span id="main-spec"></span></p>
+            <p class="multiline" id="message">応答待ち</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <dialog id="safety-dialog" role="alertdialog" aria-labelledby="safety-title" aria-describedby="safety-detail">
+    <h2 id="safety-title">安全監視により操作を一時停止しました</h2>
+    <p id="safety-detail"></p>
+    <img id="safety-frame" alt="安全監視が判定したフレーム">
+    <p id="review-error" role="alert" hidden></p>
+    <div class="actions">
+      <button id="end-review" type="button" autofocus>試行を終了</button>
+      <button id="continue-review" type="button">誤判定として継続</button>
+    </div>
+  </dialog>
+  <dialog id="start-dialog" aria-labelledby="dialog-title">
+    <form id="start-form">
+      <h2 id="dialog-title">試行を開始</h2>
+      <label for="game-name">プレイするソフト名</label>
+      <input id="game-name" type="text" maxlength="160" required autofocus>
+      <label for="instruction">初期指示</label>
+      <textarea id="instruction" rows="4" placeholder="空欄の場合は、指定したゲームをプレイします。"></textarea>
+      <p id="start-error" role="alert" hidden></p>
+      <div class="actions">
+        <button id="cancel" type="button">キャンセル</button>
+        <button id="start" type="submit" disabled>開始する</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

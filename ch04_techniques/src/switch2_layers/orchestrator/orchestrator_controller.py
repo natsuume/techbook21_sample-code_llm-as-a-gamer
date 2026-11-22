@@ -179,7 +179,7 @@ take_events:
 
 import logging
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from switch2_layers.error_text import describe_exception
@@ -202,14 +202,19 @@ from switch2_layers.orchestrator.decision_types import (
     MacroAction,
     MonitorCreate,
 )
+from switch2_layers.orchestrator.delegate_adjustment import AdjustmentSwitch
+from switch2_layers.orchestrator.delegate_conditions import Observation
 from switch2_layers.orchestrator.delegate_loop import (
     MAIN_STOP_DETAIL,
     RUN_STOP_DETAIL,
     ActiveDelegation,
+    AdjustmentRequest,
+    AdjustmentResult,
     DelegateHandling,
     DelegateRequestResult,
     DelegateSettings,
     apply_delegate_update,
+    ask_adjustment,
     ask_delegate,
     select_delegate_frames,
 )
@@ -237,6 +242,7 @@ from switch2_layers.orchestrator.orchestrator_events import (
     MonitorEnd,
     OrchestratorEvents,
 )
+from switch2_layers.orchestrator.turn_input import action_to_json
 from switch2_layers.pad_action import sort_buttons
 from switch2_layers.records.run_log import (
     EVENT_DELEGATE_END,
@@ -246,6 +252,7 @@ from switch2_layers.records.run_log import (
 from switch2_layers.run_clock import RunClock, round_to_milliseconds
 from switch2_layers.run_directory import RunPaths
 from switch2_layers.safety.safety_monitor import SAFETY_IMAGE_WIDTH
+from switch2_layers.safety.safety_types import SafetyDetection
 from switch2_layers.surface.jev_client import new_asset_reference
 
 # logging を設定しなければ、WARNING 以上は標準エラー出力に書かれる
@@ -367,12 +374,23 @@ class OrchestratorController:
         self._parts = parts
         self._settings = settings
         # 下の状態は、すべてこのロックの中で読み書きする (run のループの 1 回の回りは、ロックを持ったまま行う)
-        self._lock = threading.Lock()
-        self._wake = threading.Event()
+        self._adjustments = (
+            parts.live.adjustments
+            if parts.live
+            else AdjustmentSwitch(
+                bool(settings.delegate and settings.delegate.adjustments_enabled)
+            )
+        )
+        self._lock = self._adjustments.lock
+        self._condition_revision = 0
+        self._condition_history_revision = 0
+        self._wake = self._adjustments.wake
         self._macros = MacroRegistry()
         self._executor = ActionExecutor(parts.pad_output, parts.clock)
         self._monitor_log = MonitorLog(parts.paths.orchestrator_monitor_log)
         self._started = False
+        self._closing_game = False
+        self._release_for_close = False
         self._run_called = False
         # run が戻った後は、返った要求を記録しない
         self._closed = False
@@ -412,6 +430,9 @@ class OrchestratorController:
         self._last_delegate_received_t: float | None = None
         self._delegate_in_flight = False
         self._delegate_returned: list[DelegateRequestResult] = []
+        self._adjustment_job: AdjustmentRequest | None = None
+        self._adjustment_returns: list[tuple[AdjustmentRequest, AdjustmentResult]] = []
+        self._adjusted_run: AdjustmentRequest | None = None
         # apply の stop で操作権を返したときに、次の回りで委任の行動の列を捨てる
         self._discard_delegate_operations = False
         # 主ループへの知らせ (take_events で取り出す)
@@ -424,13 +445,76 @@ class OrchestratorController:
         """委任型 (OrchestratorSettings.delegate がある) なら True。"""
         return self._settings.delegate is not None
 
-    def apply(self, decision: Decision) -> None:
+    def _cancel_inputs_locked(self) -> None:
+        self._discarded += self._main_remaining_locked()
+        self._executor.cancel()
+        self._pending_main = None
+        self._main_run = None
+        self._pending_delegation = None
+        self._pending_waits_for_main = False
+        self._delegate_serial += 1
+
+    def capture_reconnecting(self, attempt: int, reason: str, since: float) -> None:
+        live = self._parts.live
+        assert live is not None
+        with self._lock:
+            self._cancel_inputs_locked()
+            live.begin_capture_attempt(attempt, since)
+            self._write_run_log_locked(
+                "capture_reconnect", attempt=attempt, reason=reason
+            )
+
+    def capture_restored(self, attempt: int, opened_at: float) -> None:
+        live = self._parts.live
+        assert live is not None
+        with self._lock:
+            live.update(capture_attempt=0, capture_since=opened_at)
+            self._write_run_log_locked("capture_restored", attempt=attempt)
+        self._wake.set()
+
+    def review_safety(self, detection: SafetyDetection, stop: threading.Event) -> bool:
+        live = self._parts.live
+        if live is None or stop.is_set():
+            return False
+        with self._lock:
+            self._cancel_inputs_locked()
+            alert_id = live.begin_safety_review(detection)
+        resume = live.wait_for_safety_answer(stop)
+        with self._lock:
+            if resume is not None:
+                self._write_run_log_locked(
+                    "safety_review",
+                    alert_id=alert_id,
+                    frame_t=detection.frame_t,
+                    reason=detection.reason,
+                    decision="continue" if resume else "stop",
+                )
+            if resume and not stop.is_set() and not live.stop_requested.is_set():
+                live.update(safety_alert=None)
+                self._wake.set()
+                return True
+            return False
+
+    def apply(
+        self,
+        decision: Decision,
+        *,
+        closing_game: bool = False,
+        input_revision: int = 0,
+    ) -> bool:
         """decision のマクロ・監視 (委任型では委任)・操作を、この順に当てる (モジュールの docstring の apply)。
 
         登録に無いマクロを呼んでいれば、何も変えずに ValueError を出す。委任型で decision.monitor が None でなければ、
         何も変えずに ValueError を出す。
         """
         with self._lock:
+            if self._parts.live is not None:
+                state = self._parts.live.snapshot()
+                if state.controls_paused or state.input_revision != input_revision:
+                    return False
+            self._begin_game_close_locked()
+            if closing_game != self._closing_game:
+                return False
             if self._delegate_mode and decision.monitor is not None:
                 raise ValueError("the delegate mode does not use the monitor")
             # 1: 確かめと展開を、何も変える前に済ませる
@@ -461,7 +545,16 @@ class OrchestratorController:
                     self._settings.max_monitor_errors,
                 )
             # 2: マクロ
+            if (
+                self._adjustment_job
+                and self._adjustment_job.choice.name in decision.macros_set
+            ):
+                self._clear_adjustment_locked()
             self._macros.apply_changes(decision.macros_set, decision.macros_delete)
+            if self._parts.live is not None and (
+                decision.macros_set or decision.macros_delete
+            ):
+                self._parts.live.set_macros(self._macros.snapshot())
             # 3: 監視
             if decision.monitor is not None:
                 self._stop_monitor_locked()
@@ -487,6 +580,7 @@ class OrchestratorController:
                     started_t=None, released_t=None, ended_t=None
                 )
         self._wake.set()
+        return True
 
     def take_events(self) -> OrchestratorEvents:
         """前回の呼び出し以降に起きたことと、今のマクロと監視の一覧を返す (モジュールの docstring の take_events)。"""
@@ -591,8 +685,35 @@ class OrchestratorController:
 
     # --- run のループの 1 回の回り (呼び出し側がロックを持つ) ---
 
+    def _begin_game_close_locked(self) -> None:
+        live = self._parts.live
+        if self._closing_game or live is None or not live.close_game_requested.is_set():
+            return
+        self._closing_game = True
+        self._release_for_close = True
+        self._pending_main = None
+        self._main_run = None
+        self._pending_delegation = None
+        self._monitor = None
+        self._end_delegation_at_stop_locked()
+
     def _run_round_locked(self) -> None:
         """モジュールの docstring の「run のループの 1 回の回り」の 1〜4 を行う。"""
+        live = self._parts.live
+        if live and self._condition_revision != live.condition_revision:
+            self._condition_revision = live.condition_revision
+            self._delegate_serial += 1
+        if live and self._condition_history_revision != live.condition_history_revision:
+            self._condition_history_revision = live.condition_history_revision
+            if self._delegation:
+                self._delegation.condition_history = {}
+        self._check_adjustments_locked()
+        if self._parts.live is not None and self._parts.live.snapshot().controls_paused:
+            return
+        self._begin_game_close_locked()
+        if self._release_for_close:
+            self._executor.cancel()
+            self._release_for_close = False
         if self._started:
             self._apply_pending_changes_locked()
             if self._delegate_mode:
@@ -600,6 +721,7 @@ class OrchestratorController:
         self._handle_returned_requests_locked()
         if self._delegate_mode:
             self._handle_returned_delegate_requests_locked()
+            self._finish_adjustment_locked()
         if not self._started:
             return
         # 主ループの列の時刻 (released_t) には、主ループの列を進めている間に離した時刻だけを入れる
@@ -986,10 +1108,9 @@ class OrchestratorController:
             EVENT_DELEGATE_START,
             tasks=list(values.tasks),
             cautions=list(values.cautions),
-            choices=[
-                {"name": choice.name, "description": choice.description}
-                for choice in values.choices
-            ],
+            choices=[choice.as_json() for choice in values.choices],
+            none_description=values.none_description,
+            **({"conditions": {k: v.as_json() for k, v in values.conditions.items()}} if values.conditions else {}),
         )
 
     def _start_delegate_request_if_possible_locked(self) -> None:
@@ -1000,6 +1121,7 @@ class OrchestratorController:
             delegation is None
             or delegate_settings is None
             or self._delegate_in_flight
+            or self._adjustment_job is not None
             or self._executor.output_stopped
         ):
             return
@@ -1019,6 +1141,9 @@ class OrchestratorController:
             return
         self._delegate_in_flight = True
         self._delegate_requests_sent += 1
+        switches = self._parts.live or delegate_settings
+        presentation = switches.conditions_enabled
+        execution = switches.execution_conditions_enabled
         thread = threading.Thread(
             target=self._send_delegate_request,
             args=(
@@ -1027,6 +1152,9 @@ class OrchestratorController:
                 tuple(frames),
                 self._delegate_serial,
                 delegate_settings,
+                delegation.condition_history if presentation or execution else None,
+                presentation,
+                execution,
             ),
             name="orchestrator-delegate-request",
             daemon=True,
@@ -1044,6 +1172,9 @@ class OrchestratorController:
         frames: tuple[CapturedFrame, ...],
         serial: int,
         delegate_settings: DelegateSettings,
+        condition_history: Mapping[str, Observation] | None,
+        presentation: bool,
+        execution: bool,
     ) -> None:
         """委任の要求を 1 回送り、結果をループに返す (要求のスレッドの本体)。"""
         result: DelegateRequestResult | None = None
@@ -1059,6 +1190,9 @@ class OrchestratorController:
                 delegate_settings.jpeg_quality,
                 self._parts.make_reference,
                 self._parts.live,
+                condition_history,
+                filter_presentation=presentation,
+                filter_execution=execution,
             )
         except Exception as error:
             logger.debug("delegate request thread failed", exc_info=True)
@@ -1088,7 +1222,7 @@ class OrchestratorController:
             chosen = (
                 None
                 if result.probabilities is None
-                else choose_option(result.probabilities, result.option_names)
+                else choose_option(result.probabilities, result.eligible_names)
             )
             handling = self._judge_delegate_result_locked(result)
             record = DelegateRecord(
@@ -1100,10 +1234,11 @@ class OrchestratorController:
                 handling=handling,
                 usage=result.usage,
                 error=result.error,
+                conditions=result.condition_report,
             )
             self._delegate_log.write(record)
             if self._parts.live is not None:
-                self._parts.live.update(decision=record)
+                self._parts.live.record_decision(record)
 
     def _judge_delegate_result_locked(
         self, result: DelegateRequestResult
@@ -1112,6 +1247,8 @@ class OrchestratorController:
         delegation = self._delegation
         if delegation is None or result.serial != self._delegate_serial:
             return "ignored"
+        if result.condition_states is not None:
+            delegation.condition_history = result.condition_states
         if result.error is not None or result.probabilities is None:
             end = delegation.record_failure(
                 result.error or "jev returned no probabilities"
@@ -1120,10 +1257,37 @@ class OrchestratorController:
                 return "continued"
             self._return_control_locked(end, from_loop=True)
             return "returned"
-        answer = delegation.record_answer(result.probabilities, self._parts.clock.now())
+        if self._adjustments.enabled:
+            chosen = choose_option(result.probabilities, result.eligible_names)
+            choice = next(
+                (c for c in delegation.values.choices if c.name == chosen and c.adjust),
+                None,
+            )
+            if choice:
+                macro = self._macros.get(chosen)
+                assert macro is not None
+                if self._executor.owner == "delegate":
+                    self._executor.cancel()
+                self._adjusted_run = None
+                job = AdjustmentRequest(
+                    result, choice, macro, self._adjustments.revision
+                )
+                self._adjustment_job = job
+                buffered_frames = self._parts.buffered_frames
+                assert buffered_frames is not None
+                frames = buffered_frames()[-1:]
+                threading.Thread(
+                    target=self._send_adjustment,
+                    args=(job, delegation.values, delegation.recent_picks(), frames),
+                    name="delegate-input-adjustment",
+                    daemon=True,
+                ).start()
+                return "adjusting"
+        answer = delegation.record_answer(result.probabilities, self._parts.clock.now(), result.eligible_names)
         if answer.start_action is not None:
             macros = self._macros.snapshot()
             operations = expand_actions((MacroAction(answer.start_action),), macros)
+            self._adjusted_run = None
             self._executor.start(operations, "delegate")
             self._executor.advance()
             return "started"
@@ -1131,6 +1295,137 @@ class OrchestratorController:
             self._return_control_locked(answer.end, from_loop=True)
             return "returned"
         return "continued"
+
+    def _adjustment_current_locked(self, job: AdjustmentRequest) -> bool:
+        live = self._parts.live
+        return (
+            not self._closed
+            and self._delegation is not None
+            and job.selection.serial == self._delegate_serial
+            and self._adjustments.enabled
+            and job.revision == self._adjustments.revision
+            and self._macros.get(job.choice.name) == job.macro
+            and not (
+                live
+                and (
+                    live.close_game_requested.is_set()
+                    or live.stop_requested.is_set()
+                    or live.snapshot().controls_paused
+                )
+            )
+        )
+
+    def _clear_adjustment_locked(self) -> None:
+        self._adjustment_job = None
+        if self._parts.live:
+            self._parts.live.update(jev_thinking=False)
+
+    def _check_adjustments_locked(self) -> None:
+        if self._adjustment_job and not self._adjustment_current_locked(
+            self._adjustment_job
+        ):
+            self._clear_adjustment_locked()
+        if self._adjusted_run and not self._adjustment_current_locked(
+            self._adjusted_run
+        ):
+            if self._executor.owner == "delegate":
+                self._executor.cancel()
+            self._adjusted_run = None
+
+    def _send_adjustment(
+        self,
+        job: AdjustmentRequest,
+        values: DelegateStart,
+        recent_picks: tuple[DelegatePick, ...],
+        frames: Sequence[CapturedFrame],
+    ) -> None:
+        def publish(sent, images):
+            with self._lock:
+                if (
+                    self._adjustment_job is not job
+                    or not self._adjustment_current_locked(job)
+                ):
+                    return False
+                if self._parts.live:
+                    self._parts.live.update(
+                        jev_thinking=True, request_t=sent, images=images
+                    )
+                return True
+
+        settings = self._settings.delegate
+        assert settings is not None
+        result = ask_adjustment(
+            job,
+            self._parts.jev,
+            values,
+            recent_picks,
+            frames,
+            settings,
+            self._parts.clock,
+            self._parts.make_reference,
+            publish,
+        )
+        with self._lock:
+            if not self._closed and result is not None:
+                self._adjustment_returns.append((job, result))
+            self._wake.set()
+
+    def _finish_adjustment_locked(self) -> None:
+        returned, self._adjustment_returns = self._adjustment_returns, []
+        for job, result in returned:
+            handling = self._apply_adjustment_locked(job, result)
+            record = DelegateRecord(
+                result.t_sent,
+                result.t_received,
+                result.frame_ts,
+                None,
+                job.choice.name,
+                handling,
+                result.usage,
+                result.error,
+                {
+                    "selection_t": job.selection.t_sent,
+                    "labels": list(result.labels),
+                    "input": action_to_json(result.press)
+                    if result.press is not None
+                    else None,
+                },
+            )
+            self._delegate_log.write(record)
+            if self._parts.live:
+                self._parts.live.record_decision(record)
+
+    def _apply_adjustment_locked(
+        self, job: AdjustmentRequest, result: AdjustmentResult
+    ) -> DelegateHandling:
+        if self._adjustment_job is not job:
+            return "ignored"
+        self._clear_adjustment_locked()
+        delegation = self._delegation
+        if delegation is None or not self._adjustment_current_locked(job):
+            return "ignored"
+        self._last_delegate_received_t = result.t_received
+        handling: DelegateHandling = "continued"
+        if result.press is None:
+            end = delegation.record_failure(result.error or "missing adjusted press")
+            if end:
+                self._return_control_locked(end, from_loop=True)
+                handling = "returned"
+        else:
+            assert (
+                job.choice.adjust is not None
+                and job.selection.probabilities is not None
+            )
+            delegation.record_answer(
+                job.selection.probabilities, self._parts.clock.now(), job.selection.eligible_names
+            )
+            actions = list(job.macro)
+            actions[job.choice.adjust.index] = result.press
+            self._executor.start(expand_actions(actions, {}), "delegate")
+            self._adjusted_run = job
+            self._executor.advance()
+            handling = "started"
+        return handling
 
     def _delegation_status_locked(self) -> DelegationStatus | None:
         """take_events の delegation (モジュールの docstring の take_events)。監視型では None。"""

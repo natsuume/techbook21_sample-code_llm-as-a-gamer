@@ -19,7 +19,11 @@ DelegateContext は、decision_parser.parse_decision が委任の指示を確か
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from switch2_layers.orchestrator.delegate_adjustment import InputAdjustment
+    from switch2_layers.orchestrator.delegate_conditions import Condition
 
 # press の sticks のキー (左右のスティック)
 StickName = Literal["left", "right"]
@@ -113,6 +117,25 @@ class DelegateChoice:
 
     name: str
     description: str
+    adjust: "InputAdjustment | None" = None
+    when: Mapping[str, bool] = field(default_factory=dict)
+    execute_when: Mapping[str, bool] = field(default_factory=dict)
+
+    def as_json(self) -> dict[str, object]:
+        fields: dict[str, object] = {"name": self.name, "description": self.description}
+        if self.adjust is not None:
+            fields["adjust"] = self.adjust.as_json()
+        if self.when:
+            fields["when"] = dict(self.when)
+        if self.execute_when:
+            fields["execute_when"] = dict(self.execute_when)
+        return fields
+
+
+NONE_OPTION_DESCRIPTION = (
+    "今は新しい操作を始めず、待つことが目標に合うときに選ぶ。"
+    "進行中の操作を完了させたいときや、入力できない演出が終わるのを待つときなど。"
+)
 
 
 @dataclass(frozen=True)
@@ -122,12 +145,15 @@ class DelegateStart:
     tasks      タスクの文の列 (1〜decision_parser.MAX_DELEGATE_TASKS 個。先頭がその場面で最も重要なこと)
     cautions   注意事項の文の列 (0〜decision_parser.MAX_DELEGATE_CAUTIONS 個)
     choices    Jev に選ばせる行動の列 (1〜decision_parser.MAX_DELEGATE_CHOICES 個。Jev の選択肢はこの順)
+    none_description   この場面で待つ条件。Jev の none の説明に使う。
     今の委任の値と、前の委任の値 (DelegateContext.previous) にもこの型を使う。
     """
 
     tasks: tuple[str, ...]
     cautions: tuple[str, ...]
     choices: tuple[DelegateChoice, ...]
+    none_description: str = NONE_OPTION_DESCRIPTION
+    conditions: Mapping[str, "Condition"] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -140,6 +166,8 @@ class DelegateUpdate:
     tasks: tuple[str, ...] | None = None
     cautions: tuple[str, ...] | None = None
     choices: tuple[DelegateChoice, ...] | None = None
+    none_description: str | None = None
+    conditions: Mapping[str, "Condition"] | None = None
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ from switch2_layers.hardware.capture_watcher import (
     REASON_STALE_FRAME,
     STALE_FRAME_TIMEOUT_S,
     CaptureWatcher,
+    ReconnectingCaptureWatcher,
     capture_stop_reason,
 )
 from switch2_layers.run_clock import RunClock
@@ -75,3 +76,35 @@ def test_watcher_waits_for_first_frame():
     assert watcher.check_once() is None
     monotonic.now = 110.0
     assert watcher.check_once() == REASON_NO_FIRST_FRAME
+
+
+def test_reconnect_retries_ended_failed_open_and_missing_first_frame():
+    monotonic = FakeMonotonic(0)
+    clock = RunClock(monotonic)
+    attempts = []
+    ended = True
+
+    def reopen():
+        nonlocal ended
+        if len(attempts) == 1:
+            raise OSError("device busy")
+        ended = len(attempts) == 2
+
+    watcher = ReconnectingCaptureWatcher(
+        lambda: ended,
+        lambda: None,
+        clock,
+        reopen,
+        lambda attempt, reason, t: attempts.append((attempt, reason, t)),
+        lambda *_: pytest.fail("reconnected without a frame"),
+    )
+    for t in (0, 0.5, 1, 1.9, 2, 11.9):
+        monotonic.now = t
+        assert watcher.check_once() is None
+    monotonic.now = 12
+    assert "3 回" in watcher.check_once()
+    assert attempts == [
+        (1, REASON_CAPTURE_ENDED, 0),
+        (2, "device busy", 1),
+        (3, REASON_CAPTURE_ENDED, 2),
+    ]

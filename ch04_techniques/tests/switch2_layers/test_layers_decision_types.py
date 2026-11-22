@@ -95,9 +95,18 @@ def test_delegate_field_names_and_defaults_follow_the_io_contract():
     def names(cls: type) -> list[str]:
         return [field.name for field in dataclasses.fields(cls)]
 
-    assert names(DelegateChoice) == ["name", "description"]
-    assert names(DelegateStart) == ["tasks", "cautions", "choices"]
-    assert names(DelegateUpdate) == ["tasks", "cautions", "choices"]
+    assert names(DelegateChoice) == ["name", "description", "adjust", "when", "execute_when"]
+    fixed = DelegateChoice("guard", "防御")
+    assert fixed.adjust is None
+    assert fixed.as_json() == {"name": "guard", "description": "防御"}
+    assert names(DelegateStart) == [
+        "tasks",
+        "cautions",
+        "choices",
+        "none_description",
+        "conditions",
+    ]
+    assert names(DelegateUpdate) == ["tasks", "cautions", "choices", "none_description", "conditions"]
     assert dataclasses.fields(DelegateStop) == ()
     assert names(DelegateContext) == ["active", "previous", "macros"]
     # 委任の指示が無い Decision は、今の委任を変えない
