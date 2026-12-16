@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from switch2_layers.orchestrator.decision_model_switch import DecisionModelKind
 from switch2_layers.orchestrator.decision_types import Action, DelegateStart
 from switch2_layers.orchestrator.delegate_adjustment import AdjustmentSwitch
 from switch2_layers.orchestrator.live_exhibit import ExhibitNote, input_label
@@ -102,6 +103,7 @@ class LiveTrial:
     ) -> None:
         self.game_name = game_name
         self.adjustments = AdjustmentSwitch()
+        self.decision_model = DecisionModelKind.JEV
         self.conditions_enabled = False
         self.execution_conditions_enabled = False
         self.condition_revision = 0
@@ -378,6 +380,16 @@ class LiveTrial:
                 )
             elif probability <= 0.2:
                 self._game_over_screen = False
+
+    def set_decision_model(self, model: DecisionModelKind) -> None:
+        """次の要求から使う判断モデルを替える。切り替え前に送った委任の要求の応答は使わない。"""
+        with self.adjustments.lock:
+            if self.decision_model is model:
+                return
+            self.decision_model = model
+            # controller が委任の通し番号を進め、前の番号の応答を ignored にする
+            self.condition_revision += 1
+            self.adjustments.wake.set()
 
     def set_conditions(self, enabled: bool, *, execution: bool = False) -> None:
         with self.adjustments.lock:

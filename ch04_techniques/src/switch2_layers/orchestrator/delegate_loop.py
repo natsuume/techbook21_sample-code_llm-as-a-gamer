@@ -127,6 +127,7 @@ class DelegateRequestResult:
     probabilities   選択肢の名前 → 確率 (option_names の順)。失敗したら None
     usage           Jev の応答の usage。無いか、失敗したら None
     error           失敗の説明。答えがあれば None
+    model           要求を送ったときに選ばれていた判断モデル。--live-view の試行でなければ None
     """
 
     serial: int
@@ -140,6 +141,7 @@ class DelegateRequestResult:
     condition_states: Mapping[str, Observation] | None = None
     condition_report: dict[str, object] | None = None
     executable_names: tuple[str, ...] | None = None
+    model: str | None = None
 
     @property
     def eligible_names(self) -> tuple[str, ...]:

@@ -12,16 +12,69 @@ https://developers.openai.com/api/reference/resources/decisions/methods/create�
 回答の拒否 (refusal) も失敗にする。確率 0 として扱うと、安全の監視が「危険な画面ではない」と読み違えるため。
 """
 
+import base64
+import json
 from collections.abc import Mapping, Sequence
 
 import httpx
 
-from switch2_layers.surface.jev_client import JevAnswers, JevImage
-from switch2_layers.surface.surface_questions import SurfaceQuestion
+from switch2_layers.surface.jev_client import (
+    JevAnswers,
+    JevClient,
+    JevError,
+    JevImage,
+    read_probability,
+)
+from switch2_layers.surface.surface_questions import QuestionType, SurfaceQuestion
 
 DECISIONS_URL = "https://api.openai.com/v1/decisions"
 DECISIONS_MODEL = "gpt-6-luna"  # Decisions API で使える唯一のモデル
 API_KEY_ENV = "OPENAI_API_KEY"  # API キーを読む環境変数の名前
+# 問いの型 → 応答の答えの type
+ANSWER_TYPES = {QuestionType.CHOICE: "choice", QuestionType.NOUL: "predicate"}
+
+
+def label_image_references(
+    value: object, references: frozenset[str], labels: dict[str, str], path: str = ""
+) -> object:
+    """state の中の画像の参照文字列を、その位置のラベルに置き換えた値を返し、参照文字列 → ラベルを labels に足す。"""
+    if isinstance(value, str) and value in references:
+        labels[value] = f"<画像 {path}>"
+        return labels[value]
+    if isinstance(value, Mapping):
+        return {
+            key: label_image_references(
+                item, references, labels, f"{path}.{key}" if path else key
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [
+            label_image_references(item, references, labels, f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
+    return value
+
+
+def build_question_json(question: SurfaceQuestion) -> dict[str, object]:
+    """問い 1 つを、要求の questions の要素にする。box の問いは送れないため JevError。"""
+    answer_type = ANSWER_TYPES.get(question.question_type)
+    if answer_type is None:
+        raise JevError(
+            f"the decisions API cannot answer the {question.question_type.value} "
+            f"question {question.name}"
+        )
+    value: dict[str, object] = {
+        "type": answer_type,
+        "name": question.name,
+        "instructions": question.instructions,
+    }
+    if question.question_type is QuestionType.CHOICE:
+        value["choices"] = [
+            {"value": choice.name, "description": choice.description}
+            for choice in question.choices
+        ]
+    return value
 
 
 def build_decisions_payload(
@@ -30,7 +83,24 @@ def build_decisions_payload(
     images: Sequence[JevImage],
 ) -> dict[str, object]:
     """要求の本文 (モジュールの docstring の形) を返す。box の問いがあれば JevError。"""
-    raise NotImplementedError
+    labels: dict[str, str] = {}
+    labeled_state = label_image_references(
+        state, frozenset(image.reference for image in images), labels
+    )
+    content: list[dict[str, str]] = [
+        {"type": "input_text", "text": json.dumps(labeled_state, ensure_ascii=False)}
+    ]
+    for image in images:
+        data = base64.b64encode(image.jpeg).decode("ascii")
+        content.append({"type": "input_text", "text": labels[image.reference]})
+        content.append(
+            {"type": "input_image", "image_url": f"data:image/jpeg;base64,{data}"}
+        )
+    return {
+        "model": DECISIONS_MODEL,
+        "input": [{"role": "user", "content": content}],
+        "questions": [build_question_json(question) for question in questions],
+    }
 
 
 def parse_decisions_answers(
@@ -40,7 +110,47 @@ def parse_decisions_answers(
 
     答えが無い・拒否された・型が違う・選択肢の確率が欠けた・確率が 0〜1 の数でないなら JevError。
     """
-    raise NotImplementedError
+    items = body.get("answers")
+    if not isinstance(items, list):
+        raise JevError("decisions response has no answers list")
+    answers = {item.get("name"): item for item in items if isinstance(item, dict)}
+    choices: dict[str, dict[str, float]] = {}
+    nouls: dict[str, float] = {}
+    for question in questions:
+        name = question.name
+        answer = answers.get(name)
+        if answer is None:
+            raise JevError(f"decisions response has no answer for: {name}")
+        if answer.get("type") != ANSWER_TYPES.get(question.question_type):
+            raise JevError(
+                f"decisions answer of {name} has unexpected type: {answer.get('type')!r}"
+            )
+        if question.question_type is QuestionType.CHOICE:
+            choices[name] = _read_choice_probabilities(answer, question)
+        else:
+            nouls[name] = read_probability(answer.get("probability"), name)
+    return JevAnswers(choices=choices, nouls=nouls, boxes={}, usage=body.get("usage"))
+
+
+def _read_choice_probabilities(
+    answer: Mapping[str, object], question: SurfaceQuestion
+) -> dict[str, float]:
+    """choice の答えから、問いの選択肢の順の (選択肢の名前 → 確率) を返す。欠けた選択肢があれば JevError。"""
+    items = answer.get("probabilities")
+    if not isinstance(items, list):
+        raise JevError(f"decisions answer of {question.name} has no probabilities list")
+    values = {
+        item.get("value"): item.get("probability")
+        for item in items
+        if isinstance(item, dict)
+    }
+    # 欠けた選択肢は None になり、read_probability が失敗にする
+    return {
+        choice.name: read_probability(
+            values.get(choice.name), f"{question.name}.{choice.name}"
+        )
+        for choice in question.choices
+    }
 
 
 class DecisionsClient:
@@ -51,7 +161,10 @@ class DecisionsClient:
     """
 
     def __init__(self, api_key: str, client: httpx.Client | None = None) -> None:
-        raise NotImplementedError
+        # HTTP の送信・タイムアウト・失敗の扱いは Jev と同じものを使う
+        self._http = JevClient(
+            api_key, client=client, model=DECISIONS_MODEL, url=DECISIONS_URL
+        )
 
     def ask(
         self,
@@ -60,8 +173,11 @@ class DecisionsClient:
         images: Sequence[JevImage],
     ) -> JevAnswers:
         """要求を 1 回送り、答えを返す。失敗は JevError。"""
-        raise NotImplementedError
+        payload = build_decisions_payload(state, questions, images)
+        # with_images は Jev だけの画像のヘッダーを付ける指定
+        body = self._http.post(payload, with_images=False)
+        return parse_decisions_answers(body, questions)
 
     def close(self) -> None:
         """自分で作った httpx.Client を閉じる。2 回呼んでもよい。"""
-        raise NotImplementedError
+        self._http.close()

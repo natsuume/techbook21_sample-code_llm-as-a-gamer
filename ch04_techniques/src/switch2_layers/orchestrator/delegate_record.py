@@ -14,6 +14,7 @@
     adjustment      2段目の行にだけ含む。選択要求の時刻、選んだ候補のラベル、組み立てた press
     usage           Jev の応答の usage (受け取った値のまま)。無いか、失敗した要求では null
     error           失敗の説明 (error_text.describe_exception)。答えがあれば null
+    model           要求を送った判断モデル (decision_model_switch.DecisionModelKind の値)。--live-view の試行の行にだけ含む
 """
 
 from collections.abc import Mapping
@@ -38,6 +39,7 @@ class DelegateRecord:
     error: str | None
     adjustment: dict[str, object] | None = None
     conditions: dict[str, object] | None = None
+    model: str | None = None
 
 
 def delegate_row(record: DelegateRecord) -> dict[str, object]:
@@ -58,6 +60,7 @@ def delegate_row(record: DelegateRecord) -> dict[str, object]:
         "error": record.error,
         **({"adjustment": record.adjustment} if record.adjustment is not None else {}),
         **({"conditions": record.conditions} if record.conditions is not None else {}),
+        **({"model": record.model} if record.model is not None else {}),
     }
 
 

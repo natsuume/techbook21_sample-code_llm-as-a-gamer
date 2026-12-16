@@ -21,6 +21,10 @@ from switch2_layers.frames.image_encoding import (
     shrink_to_width,
 )
 from switch2_layers.notes.note_reader import read_note_bytes
+from switch2_layers.orchestrator.decision_model_switch import (
+    DECISION_MODEL_LABELS,
+    DecisionModelKind,
+)
 from switch2_layers.orchestrator.live_exhibit import list_exhibit_notes
 from switch2_layers.orchestrator.live_trial import (
     DECISION_HISTORY_SIZE,
@@ -42,15 +46,27 @@ logger = logging.getLogger(__name__)
 
 
 class LiveMonitor:
-    """試行番号は開始ごとに増やし、古いタブから届いた開始・終了を区別する。"""
+    """試行番号は開始ごとに増やし、古いタブから届いた開始・終了を区別する。
 
-    def __init__(self, instruction: str | None, play: Play, count_game_overs: bool):
+    decision_models は API キーがある判断モデル (1 つ以上)。先頭を最初の選択にする。
+    """
+
+    def __init__(
+        self,
+        instruction: str | None,
+        play: Play,
+        count_game_overs: bool,
+        *,
+        decision_models: tuple[DecisionModelKind, ...] = (DecisionModelKind.JEV,),
+    ):
         self.instruction = instruction or ""
         self.game_name = ""
         self.play = play
         self.count_game_overs = count_game_overs
         self.lock = threading.Lock()
         self.generation = 0
+        self.decision_models = decision_models
+        self.decision_model = decision_models[0]
         self.adjustments_enabled = False
         self.conditions_enabled = False
         self.execution_conditions_enabled = False
@@ -78,6 +94,7 @@ class LiveMonitor:
         elif game_name:
             lines.append(f"「{game_name}」をプレイしてください。")
         trial = LiveTrial(game_name, skip_controller_check=skip_controller_check)
+        trial.set_decision_model(self.decision_model)
         trial.adjustments.set(self.adjustments_enabled)
         trial.set_conditions(self.conditions_enabled)
         trial.set_conditions(self.execution_conditions_enabled, execution=True)
@@ -100,6 +117,18 @@ class LiveMonitor:
 
     def stop(self, generation: int) -> bool:
         return self._request_game_close(generation)
+
+    def set_decision_model(self, generation: int, model: DecisionModelKind) -> bool:
+        """API キーが無い判断モデルなら ValueError。"""
+        if model not in self.decision_models:
+            raise ValueError(f"no API key for the decision model: {model.value}")
+        with self.lock:
+            if self.closing or generation != self.generation:
+                return False
+            self.decision_model = model
+            if self.trial:
+                self.trial.set_decision_model(model)
+            return True
 
     def set_adjustments(self, generation: int, enabled: bool) -> bool:
         with self.lock:
@@ -265,6 +294,9 @@ class LiveMonitor:
             note = state.exhibit_note
             return {
                 "generation": self.generation,
+                "decision_model": self.decision_model,
+                "decision_model_label": DECISION_MODEL_LABELS[self.decision_model],
+                "available_decision_models": self.decision_models,
                 "adjustments_enabled": self.adjustments_enabled,
                 "conditions_enabled": self.conditions_enabled,
                 "execution_conditions_enabled": self.execution_conditions_enabled,
@@ -590,6 +622,7 @@ class LiveHandler(BaseHTTPRequestHandler):
             "/api/switch",
             "/api/stop",
             "/api/review",
+            "/api/decision-model",
             "/api/adjustments",
             "/api/conditions",
             "/api/execution-conditions",
@@ -649,6 +682,9 @@ class LiveHandler(BaseHTTPRequestHandler):
                     ok = self.server.monitor.switch(generation, instruction, game_name)
                 else:
                     ok = self.server.monitor.start(generation, instruction, game_name)
+            elif self.path == "/api/decision-model":
+                model = DecisionModelKind(data.get("model"))
+                ok = self.server.monitor.set_decision_model(generation, model)
             elif self.path in (
                 "/api/adjustments",
                 "/api/conditions",
@@ -687,11 +723,14 @@ def open_live_monitor(
     count_game_overs: bool,
     *,
     agent_label: str,
+    decision_models: tuple[DecisionModelKind, ...] = (DecisionModelKind.JEV,),
     adjustments_enabled: bool = False,
     conditions_enabled: bool = False,
     execution_conditions_enabled: bool = False,
 ) -> int:
-    monitor = LiveMonitor(instruction, play, count_game_overs)
+    monitor = LiveMonitor(
+        instruction, play, count_game_overs, decision_models=decision_models
+    )
     monitor.adjustments_enabled = adjustments_enabled
     monitor.conditions_enabled = conditions_enabled
     monitor.execution_conditions_enabled = execution_conditions_enabled

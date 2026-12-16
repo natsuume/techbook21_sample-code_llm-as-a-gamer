@@ -55,6 +55,10 @@ from switch2_layers.orchestrator.controller_check import (
     CHECK_PROMPT,
     read_controller_check,
 )
+from switch2_layers.orchestrator.decision_model_switch import (
+    DecisionModelKind,
+    decision_model_change_text,
+)
 from switch2_layers.orchestrator.decision_types import Decision, DecisionError
 from switch2_layers.orchestrator.delegate_adjustment import (
     INSTRUCTIONS as ADJUSTMENT_INSTRUCTIONS,
@@ -360,6 +364,7 @@ class _OpenSession:
     completed_turns: int = 0
     previous_sent_t: float | None = None
     opening_sent: bool = False
+    decision_model: DecisionModelKind = DecisionModelKind.JEV
     adjustments_enabled: bool = False
     condition_modes: tuple[bool, bool] = (False, False)
 
@@ -822,6 +827,10 @@ class OrchestratorMainLoop:
                 if not state.genre:
                     text += "\n" + GENRE_PROMPT + "\n"
                 text += "\n" + MILESTONE_PROMPT + "\n"
+                model = live.decision_model
+                if model is not session.decision_model:
+                    text += decision_model_change_text(model)
+                    session.decision_model = model
                 enabled = live.adjustments.enabled
                 if enabled != session.adjustments_enabled:
                     text += (

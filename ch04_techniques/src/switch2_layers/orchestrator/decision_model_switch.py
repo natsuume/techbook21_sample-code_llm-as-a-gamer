@@ -35,7 +35,11 @@ def available_decision_models(
     environ: Mapping[str, str],
 ) -> tuple[DecisionModelKind, ...]:
     """API キーの環境変数が空でない判断モデルを、DecisionModelKind の順で返す。"""
-    raise NotImplementedError
+    return tuple(
+        model
+        for model in DecisionModelKind
+        if environ.get(DECISION_MODEL_KEY_ENVS[model], "").strip()
+    )
 
 
 def decision_model_change_text(model: DecisionModelKind) -> str:
@@ -43,7 +47,14 @@ def decision_model_change_text(model: DecisionModelKind) -> str:
 
     主ループの変わらない指示と出来事の文は「Jev」と書いてあるため、その読み替えも伝える。
     """
-    raise NotImplementedError
+    label = DECISION_MODEL_LABELS[model]
+    text = f"\n委任で行動を選ぶモデルは、今から「{label}」です。"
+    if model is not DecisionModelKind.JEV:
+        text += (
+            "指示や出来事の文に「Jev」とあるところは、このモデルのことと読み替えてください。"
+            "Jev の選び方の癖の説明は、当てはまらないことがあります。"
+        )
+    return text + f"状況の説明の文では、このモデルを「{label}」と呼んでください。\n"
 
 
 class DecisionModelSwitch:
@@ -68,8 +79,9 @@ class DecisionModelSwitch:
         images: Sequence[JevImage],
     ) -> JevAnswers:
         """選ばれている判断モデルの ask を 1 回呼ぶ。"""
-        raise NotImplementedError
+        return self.askers[self.selected()].ask(state, questions, images)
 
     def close(self) -> None:
         """すべての送り先を閉じる。"""
-        raise NotImplementedError
+        for asker in self.askers.values():
+            asker.close()

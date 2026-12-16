@@ -180,7 +180,7 @@ take_events:
 import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from switch2_layers.error_text import describe_exception
 from switch2_layers.frames.frame_buffer import CapturedFrame
@@ -1159,6 +1159,7 @@ class OrchestratorController:
                 delegation.condition_history if presentation or execution else None,
                 presentation,
                 execution,
+                self._parts.live.decision_model if self._parts.live else None,
             ),
             name="orchestrator-delegate-request",
             daemon=True,
@@ -1179,6 +1180,7 @@ class OrchestratorController:
         condition_history: Mapping[str, Observation] | None,
         presentation: bool,
         execution: bool,
+        model: str | None,
     ) -> None:
         """委任の要求を 1 回送り、結果をループに返す (要求のスレッドの本体)。"""
         result: DelegateRequestResult | None = None
@@ -1215,7 +1217,7 @@ class OrchestratorController:
             with self._lock:
                 self._delegate_in_flight = False
                 if result is not None and not self._closed:
-                    self._delegate_returned.append(result)
+                    self._delegate_returned.append(replace(result, model=model))
             self._wake.set()
 
     def _handle_returned_delegate_requests_locked(self) -> None:
@@ -1239,6 +1241,7 @@ class OrchestratorController:
                 usage=result.usage,
                 error=result.error,
                 conditions=result.condition_report,
+                model=result.model,
             )
             self._delegate_log.write(record)
             if self._parts.live is not None:
@@ -1396,6 +1399,7 @@ class OrchestratorController:
                     if result.press is not None
                     else None,
                 },
+                model=job.selection.model,
             )
             self._delegate_log.write(record)
             if self._parts.live:

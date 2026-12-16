@@ -39,6 +39,7 @@ I/O を持たない部品:
     monitor_record              orchestrator/monitor.jsonl の 1 行とその書き込み
     delegate_loop               委任の Jev への要求 1 回と、今の委任の状態 (直近の行動、「操作を返す」と失敗の続いた回数)
     delegate_record             orchestrator/delegate.jsonl の 1 行とその書き込み
+    decision_model_switch       ライブモニターで選ぶ判断モデル (Jev か Decisions API) の種類と、要求の振り分け
     orchestrator_controller     Decision を当て、操作の実行と監視 (委任型では委任) を 1 つのループで動かす
                                 (OrchestratorController)
     parent_skill_names          実行ディレクトリーの親のディレクトリーのスキルの名前を集める (skillOverrides で off にする)
