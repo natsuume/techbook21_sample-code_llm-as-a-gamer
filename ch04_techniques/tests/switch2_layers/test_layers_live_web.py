@@ -24,6 +24,7 @@ from switch2_layers.orchestrator.decision_types import (
 from switch2_layers.orchestrator.delegate_adjustment import read_adjustment
 from switch2_layers.orchestrator.delegate_record import DelegateRecord
 from switch2_layers.orchestrator.live_web import LiveMonitor, LiveServer
+from switch2_layers.orchestrator.main_agent_choice import AgentKind, MainAgentChoice
 from switch2_layers.safety.safety_types import SafetyDetection
 
 
@@ -772,12 +773,7 @@ def test_interrupt_waits_for_trial_cleanup(monkeypatch):
 
     monkeypatch.setattr(LiveServer, "serve_forever", interrupt)
     monkeypatch.setattr(live_web.webbrowser, "open", lambda url: False)
-    assert (
-        live_web.open_live_monitor(
-            None, play, True, agent_label="Codex · test-model · effort low"
-        )
-        == 0
-    )
+    assert live_web.open_live_monitor(None, play, True) == 0
     assert cleaned.is_set()
 
 
@@ -882,6 +878,58 @@ def test_decision_model_is_shared_between_tabs_and_kept_for_the_next_trial():
         assert trial.decision_model is DecisionModelKind.JEV
         # 切り替えの要求は、試行の開始・終了の要求として扱われない
         assert client.get("/api/state").json()["phase"] == "running"
+
+
+def test_main_agent_is_shared_between_tabs_and_kept_for_the_next_trial():
+    codex = MainAgentChoice(AgentKind.CODEX, "gpt-6.2-sol", "medium")
+    monitor = LiveMonitor(
+        None, lambda _, trial: trial.stop_requested.wait(5), False, main_agent=codex
+    )
+    with serve(monitor) as client:
+
+        def select(generation, **body):
+            return client.post(
+                "/api/main-agent", json={"generation": generation, **body}
+            ).status_code
+
+        state = client.get("/api/state").json()
+        assert state["main_agent"] == {
+            "agent": "codex",
+            "model": "gpt-6.2-sol",
+            "fast": True,
+        }
+        assert state["main_agent_label"] == "Codex · gpt-6.2-sol · effort medium · Fast"
+        assert "claude-opus-5-5" in state["main_agent_models"]["claude"]
+        assert not state["main_agent_pending"]
+
+        assert select(0, agent="codex", model="gpt-6.3-astra", fast=False) == 204
+        assert monitor.start(0, "", "展示")
+        trial = monitor.trial
+        assert trial.main_agent.label == "Codex · gpt-6.3-astra · effort medium"
+        trial.update(main_agent=trial.main_agent)  # 主ループがセッションを始めた
+
+        claude = {"agent": "claude", "model": "claude-sonnet-5-5", "fast": False}
+        assert select(0, **claude) == 409
+        for wrong in (
+            {"agent": "gemini"},
+            {"model": "gpt-6.2-sol"},
+            {"model": None},
+            {"fast": "true"},
+        ):
+            assert select(1, **{**claude, **wrong}) == 400
+        assert select(1, **claude) == 204
+        assert (
+            trial.main_agent.label == "Claude Code · claude-sonnet-5-5 · effort medium"
+        )
+        # 見出しは、次のセッションが始まるまで、今のセッションのもの
+        state = client.get("/api/state").json()
+        assert state["main_agent"]["agent"] == "claude"
+        assert state["main_agent_label"] == "Codex · gpt-6.3-astra · effort medium"
+        assert state["main_agent_pending"] and state["phase"] == "running"
+        trial.update(main_agent=trial.main_agent)
+        state = client.get("/api/state").json()
+        assert state["main_agent_label"].startswith("Claude Code")
+        assert not state["main_agent_pending"]
 
 
 def test_switching_the_decision_model_keeps_the_model_of_past_decisions():

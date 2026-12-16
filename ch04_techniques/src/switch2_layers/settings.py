@@ -47,6 +47,7 @@ from switch2_layers.orchestrator.delegate_loop import (
     DELEGATE_IMAGE_WIDTH_MAX,
     DELEGATE_IMAGE_WIDTH_MIN,
 )
+from switch2_layers.orchestrator.main_agent_choice import AgentKind
 from switch2_layers.orchestrator.main_loop import (
     DEFAULT_MAX_DECISION_ERRORS,
     DEFAULT_ROTATE_TOKENS,
@@ -190,15 +191,6 @@ DEFAULT_RUN_MODE = RunMode.ADVISOR
 # --orchestrator-effort で選べる値 (主ループの Claude Code の --effort と、Codex の turn/start の effort に渡す。
 # Codex の既定のモデル gpt-6.2-sol は、この 5 つに対応している)
 ORCHESTRATOR_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
-
-
-class AgentKind(StrEnum):
-    """run --mode orchestrator と --mode delegate の主ループのエージェント (--agent の値)。"""
-
-    # Claude Code (orchestrator.claude_main_loop_session)
-    CLAUDE = "claude"
-    # OpenAI Codex の codex app-server (orchestrator.codex_main_loop_session)。モデルは --codex-model で選ぶ
-    CODEX = "codex"
 
 
 DEFAULT_AGENT = AgentKind.CLAUDE

@@ -28,6 +28,8 @@ from switch2_layers.orchestrator.decision_types import (
     MonitorCreate,
     PressAction,
 )
+from switch2_layers.orchestrator.live_trial import LiveTrial
+from switch2_layers.orchestrator.main_agent_choice import AgentKind, MainAgentChoice
 from switch2_layers.orchestrator.main_loop import (
     MAX_SESSION_FAILURES,
     OrchestratorMainLoop,
@@ -45,6 +47,7 @@ from switch2_layers.orchestrator.main_loop_session import (
     SessionEnded,
     TurnResult,
 )
+from switch2_layers.orchestrator.orchestrator_assembly import MainLoopAgentParts
 from switch2_layers.orchestrator.orchestrator_events import (
     CaseHit,
     MainActionsRun,
@@ -2920,6 +2923,67 @@ def test_async_handoff_failures_preserve_notes_and_play(tmp_path, events, outcom
     assert [
         r["outcome"] for r in turns_rows(harness.root) if r["kind"] == "handoff"
     ] == [outcome]
+
+
+def test_choosing_another_agent_hands_over_to_its_session_after_the_turn(tmp_path):
+    codex = MainAgentChoice(AgentKind.CODEX, "gpt-6.2-sol", "medium")
+    claude = MainAgentChoice(AgentKind.CLAUDE, "claude-opus-5-5", "medium")
+    live = LiveTrial("展示")
+    live.update(usb_1p_confirmed=True)
+    live.main_agent = codex
+    factories = {
+        codex: FakeSessionFactory([[[], []]]),
+        claude: FakeSessionFactory([[[], []]]),
+    }
+
+    def select_agent(choice):
+        return MainLoopAgentParts(
+            instructions=choice.label,
+            session_factory=factories[choice],
+            skills_dir=tmp_path / choice.agent.value,
+        )
+
+    class LiveController(FakeController):
+        def apply(self, decision, **_):
+            super().apply(decision)
+            return True
+
+    harness = make_harness(
+        tmp_path,
+        FakeClaude(),
+        controller=LiveController(),
+        initial_instruction="城に向かう",
+    )
+    harness.loop = OrchestratorMainLoop(
+        dataclasses.replace(harness.loop.parts, live=live, select_agent=select_agent),
+        harness.loop.settings,
+    )
+    harness.start()
+    try:
+        assert wait_until(lambda: len(factories[codex].sent(0)) == 1)
+        assert live.snapshot().main_agent is codex
+        live.main_agent = claude
+        assert not factories[claude].sessions  # ターンの途中では交代しない
+        deliver(factories[codex].sessions[0], reply_events())
+        assert wait_until(lambda: len(factories[claude].sent(0)) == 1)
+        # 使用量がしきい値より小さくても、前のセッションに引き継ぎを書かせる
+        assert wait_until(lambda: len(factories[codex].sent(0)) == 2)
+        assert live.snapshot().main_agent is claude
+        assert "城に向かう" in factories[claude].sent(0)[0].text
+        assert harness.loop.parts.instructions == claude.label
+        assert harness.loop.parts.skills_dir == tmp_path / "claude"
+        deliver(factories[claude].sessions[0], reply_events())
+        assert wait_until(lambda: len(factories[claude].sent(0)) == 2)
+        assert len(factories[claude].sessions) == 1
+    finally:
+        harness.finish()
+    assert not harness.reasons
+    starts = [
+        row["agent"]
+        for row in read_jsonl(harness.root / "run.jsonl")
+        if row["event"] == "orchestrator_session_start"
+    ]
+    assert starts == [codex.label, claude.label]
 
 
 def test_overlapping_rotations_cancel_old_summary_and_keep_recent_decisions(tmp_path):

@@ -38,6 +38,7 @@ from switch2_layers.orchestrator.delegate_adjustment import (
 from switch2_layers.orchestrator.delegate_conditions import condition_instructions
 from switch2_layers.orchestrator.delegate_loop import DelegateSettings
 from switch2_layers.orchestrator.live_trial import LiveTrial
+from switch2_layers.orchestrator.main_agent_choice import MainAgentChoice
 from switch2_layers.orchestrator.main_loop import (
     DecisionParser,
     OrchestratorMainLoop,
@@ -211,6 +212,13 @@ def codex_agent_parts(
         skills_dir=codex_skills_dir(parts.paths),
         frames_guide_text=CODEX_FRAMES_GUIDE_TEXT,
     )
+
+
+def exhibit_agent_parts(
+    parts: OrchestratorLoopParts, settings: RunSettings, choice: MainAgentChoice
+) -> MainLoopAgentParts:
+    """ライブモニターで選ばれているエージェントの設定 choice で動かす、委任型の主ループの部品を返す。"""
+    raise NotImplementedError
 
 
 def build_orchestrator_loops(
