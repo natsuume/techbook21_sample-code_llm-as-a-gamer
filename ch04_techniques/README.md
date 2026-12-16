@@ -1059,7 +1059,7 @@ JSON の形は次のとおりです ([`orchestrator/decision_parser.py`](./src/s
 
 主ループの使用量が `--rotate-tokens`（既定 120,000）を超えると、直前の操作が落ち着いた時点で新しいセッションを開始します。初回入力には初期指示・最新の画面・ノート一覧・保存済みの引き継ぎ・直近最大4ターンの判断が入ります。使用量は Claude Code では最後の assistant の行の入力トークン（キャッシュの読み書きを含む）の和、Codex では最後の使用量通知の `last.inputTokens` です。
 
-既定では旧セッションが会話を振り返り、バックグラウンドで引き継ぎの本文を返します。主ループは完了した要約を `notes/handoff.md` に保存し、新しい担当の次の通常入力に一度添えます。要約の失敗や `--turn-timeout` 超過時も新しい担当はプレイを続けます。要約のワーカーは試行ごとに最大1件です。処理中にさらに交代すると、古い依頼を取り消し、その交代は直近の判断でつなぎます。引き継ぎの成否は `orchestrator/turns.jsonl` の `kind: handoff` に記録します。
+既定では旧セッションが会話を振り返り、バックグラウンドで引き継ぎの本文を返します。主ループは完了した要約を `notes/handoff.md` に保存し、新しい担当の次の通常入力に一度添えます。要約ができる前に新しい担当が `notes/handoff.md` を書き換えていたときは、新しい担当の内容を残し、要約は保存も添付もしません。要約の失敗や `--turn-timeout` 超過時も新しい担当はプレイを続けます。要約のワーカーは試行ごとに最大1件です。処理中にさらに交代すると、古い依頼を取り消し、その交代は直近の判断でつなぎます。引き継ぎの成否は `orchestrator/turns.jsonl` の `kind: handoff` に記録します。
 
 従来の同期方式を使うには、起動時に `--no-async-handoff` を追加します。旧担当が引き継ぎを書き終えてから新しいセッションを開始します。
 
@@ -1360,6 +1360,8 @@ uv run --env-file .env switch2-layers run --mode delegate --agent codex --live-v
 
 「直接操作」では、右上に攻略メモの抜粋・更新時刻と、Orchestrator が画面で確認して報告した探索の節目を表示します。下段左の「これまでの手」はターンごとの公開コメントと送信できたボタン・スティック入力を新しい順に最大200件、右には直近の判断と思考時間を表示します。
 
+「展示操作」の「メモ一覧」を押すと、表示中の試行の `notes/` にある `.md` と `.txt` のファイルが更新の新しい順に並び、選んだメモの全文を読めます。一覧を開いた後の変更は、「更新」を押すと反映されます。
+
 安全監視が停止条件に達すると、コントローラー操作を一時停止し、検知時の画像・項目・確率を表示します。「誤判定として継続」で同じ試行の操作と監視を再開し、「試行を終了」で検知理由を記録して終了します。タブを閉じた場合も選択を待ち、同じ URL を開き直すと確認できます。
 
 キャプチャーの出力が終了したとき、映像が2秒以上途切れたとき、または起動後10秒間映像が届かなかったときは、ゲーム操作を一時停止し、同じ設定でキャプチャーを開き直します。ヘッダに再接続の試行回数が表示され、新しい映像が届くと同じ試行でプレイを再開します。連続3回の再接続で映像が戻らなければ、理由を表示して試行を終了します。再接続の試行と復旧は `run.jsonl` の `capture_reconnect`・`capture_restored` に記録します。
@@ -1416,7 +1418,7 @@ uv run --env-file .env switch2-layers run --mode delegate --agent codex --live-v
 
 | ファイル | 内容 |
 |---|---|
-| `orchestrator/delegate.jsonl` | 委任のループが Jev に送った要求ごとに 1 行。送った時刻と受け取った時刻 (`t_sent`・`t_received`)、送った画像の時刻 (`frame_ts`。古い順)、選択肢ごとの確率 (`probabilities`)、選んだ選択肢 (`chosen`)、そのとき行った処理 (`handling`)、Jev の応答の `usage`、失敗の説明 (`error`) を書きます。`handling` は、行動を始めた `started`、続けた `continued`、操作権を返した `returned`、応答を使わなかった `ignored` です。`chosen` は、その要求で送った選択肢の名前から決めます。失敗した要求では、`probabilities`・`chosen`・`usage` を null にします |
+| `orchestrator/delegate.jsonl` | 委任のループが Jev に送った要求ごとに 1 行。送った時刻と受け取った時刻 (`t_sent`・`t_received`)、送った画像の時刻 (`frame_ts`。古い順)、選択肢ごとの確率 (`probabilities`)、選んだ選択肢 (`chosen`)、そのとき行った処理 (`handling`)、Jev の応答の `usage`、失敗の説明 (`error`) を書きます。`handling` は、行動を始めた `started`、続けた `continued`、操作権を返した `returned`、応答を使わなかった `ignored`、入力調整の 2 段目の要求に進んだ `adjusting` です。`chosen` は、その要求で送った選択肢の名前から決めます。失敗した要求では、`probabilities`・`chosen`・`usage` を null にします。条件付き候補か実行条件を使った要求の行には、`conditions` の欄も入ります (「委任型の JSON の `delegate`」の項)。入力調整の 2 段目の行には、`adjustment` の欄が入り (「Jev の入力調整（実験）」の項)、`probabilities` は null、`chosen` は 1 段目で選んだ行動の名前になります |
 | `run.jsonl` | 委任の始まり (`delegate_start`。`tasks`・`cautions`・`choices`) と終わり (`delegate_end`。`reason`・`detail`・`chosen_counts`・`failures`) の行を書きます。`reason` は、Jev が操作を返した `jev_return`、主ループの `stop` の `main_stop`、Jev の失敗が続いた `errors`、実行全体を止めた `stop` です。`chosen_counts` は、その委任で Jev が選んだ回数 (選択肢の名前 → 回数。数え方と並びは「委任中の主ループ」の項の出来事の行と同じ)、`failures` は、その委任で失敗した要求の数です。`reason` が `stop` の行にも書きます。`start` の行の `args` には、`mode` と 2 つの値 (`delegate_image_width`・`max_delegate_errors`) も書きます |
 | `operations.jsonl` | Jev が選んだ行動の操作は、`source` が `delegate` の行になります。主ループの操作は、監視型と同じく `orchestrator` です |
 
