@@ -1344,7 +1344,7 @@ Jev の失敗 (HTTP のエラー、形の違う応答など) が `--max-delegate
 | `--delegate-image-width N` | 委任のループが Jev に送る画像の幅。下限は、Jev が受け付ける画像の各辺の下限 280 ピクセルを、16:9 の高さで満たす幅です | 1280 | 498〜1280 の整数 |
 | `--max-delegate-errors N` | 委任のループの Jev の失敗がこの回数続いたら、操作権を主ループに返します | 5 | 1 以上の整数 |
 
-`--instruction`・`--instruction-file`・`--agent`・`--codex-model`・`--orchestrator-effort`・`--rotate-tokens`・`--turn-timeout`・`--max-decision-errors` と、advisor 型と共通の引数の使い方は、監視型と同じです (「Orchestrator 型の起動引数」の項)。監視型だけで使う `--monitor-threshold`・`--max-monitor-errors` は使いません。API キーは環境変数 `TYPESAFE_API_KEY` だけを確かめます。委任に Jev を使うため、`--safety fake` でも要ります。
+`--instruction`・`--instruction-file`・`--agent`・`--codex-model`・`--orchestrator-effort`・`--rotate-tokens`・`--turn-timeout`・`--max-decision-errors` と、advisor 型と共通の引数の使い方は、監視型と同じです (「Orchestrator 型の起動引数」の項)。監視型だけで使う `--monitor-threshold`・`--max-monitor-errors` は使いません。API キーは環境変数 `TYPESAFE_API_KEY` だけを確かめます。委任に Jev を使うため、`--safety fake` でも要ります。ただし `--live-view` では、`TYPESAFE_API_KEY` と `OPENAI_API_KEY` のどちらかがあれば起動します (「委任型のライブモニター」の項)。
 
 #### 委任型のライブモニター
 
@@ -1356,7 +1356,15 @@ uv run --env-file .env switch2-layers run --mode delegate --agent codex --live-v
 
 ライブモニターは通常 `http://127.0.0.1:8766/` で開きます。8766 番が使用中の場合は、別の空きポートで起動します。ブラウザーが自動で開かない場合は、端末に表示された URL を開きます。WSL で実行した場合は Windows 側のブラウザーを使えます。
 
-「展示操作」の「展示レイアウト」は試行中でも変更できます。既定の「自動」では、USB 1P 確認後に Orchestrator がソフト名・初期指示・画面からゲーム全体の進行方式を推定します。ターン制なら「直接操作」、リアルタイム・混合・推定待ちなら「Jev 連携」を表示します。推定結果は試行ごとに保持します。手動選択は同じブラウザーに保存され、「自動」に戻すまで優先されます。展示レイアウトの選択はゲームの操作権や委任の判断に影響しません。
+「展示操作」の「展示レイアウト」は試行中でも変更できます。既定の「自動」では、USB 1P 確認後に Orchestrator がソフト名・初期指示・画面からゲーム全体の進行方式を推定します。ターン制なら「直接操作」、リアルタイム・混合・推定待ちなら「Jev 連携」(Decisions API を選んでいるときは「Decisions API 連携」) を表示します。推定結果は試行ごとに保持します。手動選択は同じブラウザーに保存され、「自動」に戻すまで優先されます。展示レイアウトの選択はゲームの操作権や委任の判断に影響しません。
+
+「展示操作」の「操作の選択と安全監視のモデル」で、委任の行動の選択と安全監視に使うモデルを、TypeSafe の Jev と OpenAI の Decisions API (`gpt-6-luna`) から選べます。
+
+- 試行中でも変更でき、次の要求から選んだモデルに送ります。変更の前に送った委任の要求の応答は使いません。設定は全タブと次の試行にも適用されます。
+- 画面の「Jev への指示」などの表示は、選んだモデルの名前に変わります。この項と「Jev の入力調整（実験）」の項の説明にある「Jev」も、選んだモデルに読み替えてください。
+- 選べるのは、API キーの環境変数 (Jev は `TYPESAFE_API_KEY`、Decisions API は `OPENAI_API_KEY`) があるモデルだけです。起動した直後は Jev を選んだ状態で、`TYPESAFE_API_KEY` が無ければ Decisions API を選んだ状態になります。
+- Decisions API が問いへの回答を拒否したときは、要求の失敗として扱います。失敗が続くと、委任では操作権が主ループに戻り (`--max-delegate-errors`)、安全監視では試行が止まります (`--max-safety-errors`)。
+- 安全監視のしきい値 (`--threshold-safety`) は、どちらのモデルでも同じ値を使います。購入・オンライン・本体の設定の画面で、Decisions API の確率が既定のしきい値を超えるかは確かめていません。
 
 「直接操作」では、右上に攻略メモの抜粋・更新時刻と、Orchestrator が画面で確認して報告した探索の節目を表示します。下段左の「これまでの手」はターンごとの公開コメントと送信できたボタン・スティック入力を新しい順に最大200件、右には直近の判断と思考時間を表示します。
 
@@ -1418,7 +1426,7 @@ uv run --env-file .env switch2-layers run --mode delegate --agent codex --live-v
 
 | ファイル | 内容 |
 |---|---|
-| `orchestrator/delegate.jsonl` | 委任のループが Jev に送った要求ごとに 1 行。送った時刻と受け取った時刻 (`t_sent`・`t_received`)、送った画像の時刻 (`frame_ts`。古い順)、選択肢ごとの確率 (`probabilities`)、選んだ選択肢 (`chosen`)、そのとき行った処理 (`handling`)、Jev の応答の `usage`、失敗の説明 (`error`) を書きます。`handling` は、行動を始めた `started`、続けた `continued`、操作権を返した `returned`、応答を使わなかった `ignored`、入力調整の 2 段目の要求に進んだ `adjusting` です。`chosen` は、その要求で送った選択肢の名前から決めます。失敗した要求では、`probabilities`・`chosen`・`usage` を null にします。条件付き候補か実行条件を使った要求の行には、`conditions` の欄も入ります (「委任型の JSON の `delegate`」の項)。入力調整の 2 段目の行には、`adjustment` の欄が入り (「Jev の入力調整（実験）」の項)、`probabilities` は null、`chosen` は 1 段目で選んだ行動の名前になります |
+| `orchestrator/delegate.jsonl` | 委任のループが Jev に送った要求ごとに 1 行。送った時刻と受け取った時刻 (`t_sent`・`t_received`)、送った画像の時刻 (`frame_ts`。古い順)、選択肢ごとの確率 (`probabilities`)、選んだ選択肢 (`chosen`)、そのとき行った処理 (`handling`)、Jev の応答の `usage`、失敗の説明 (`error`) を書きます。`handling` は、行動を始めた `started`、続けた `continued`、操作権を返した `returned`、応答を使わなかった `ignored`、入力調整の 2 段目の要求に進んだ `adjusting` です。`chosen` は、その要求で送った選択肢の名前から決めます。失敗した要求では、`probabilities`・`chosen`・`usage` を null にします。`--live-view` の試行の行には、要求を送ったときに選んでいたモデル (`model`。`jev` か `decisions`) も入ります。条件付き候補か実行条件を使った要求の行には、`conditions` の欄も入ります (「委任型の JSON の `delegate`」の項)。入力調整の 2 段目の行には、`adjustment` の欄が入り (「Jev の入力調整（実験）」の項)、`probabilities` は null、`chosen` は 1 段目で選んだ行動の名前になります |
 | `run.jsonl` | 委任の始まり (`delegate_start`。`tasks`・`cautions`・`choices`) と終わり (`delegate_end`。`reason`・`detail`・`chosen_counts`・`failures`) の行を書きます。`reason` は、Jev が操作を返した `jev_return`、主ループの `stop` の `main_stop`、Jev の失敗が続いた `errors`、実行全体を止めた `stop` です。`chosen_counts` は、その委任で Jev が選んだ回数 (選択肢の名前 → 回数。数え方と並びは「委任中の主ループ」の項の出来事の行と同じ)、`failures` は、その委任で失敗した要求の数です。`reason` が `stop` の行にも書きます。`start` の行の `args` には、`mode` と 2 つの値 (`delegate_image_width`・`max_delegate_errors`) も書きます |
 | `operations.jsonl` | Jev が選んだ行動の操作は、`source` が `delegate` の行になります。主ループの操作は、監視型と同じく `orchestrator` です |
 

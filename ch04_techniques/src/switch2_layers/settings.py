@@ -691,7 +691,7 @@ def delegate_api_key_errors(environ: Mapping[str, str]) -> list[str]:
     environ の TYPESAFE_API_KEY_ENV が無いか、空か空白だけなら、--mode delegate と TYPESAFE_API_KEY を含む
     メッセージを 1 つ返す (委任は常に Jev を使うため、--safety fake でも要る。キーなしで動かす方法は示さない)。
     キーがあれば空のリスト。メッセージに API キーの値は含めない。OPENAI_API_KEY は確かめない。cli は --mode delegate
-    のとき、実機と実行ディレクトリーに触れる前にこれを確かめ、誤りがあれば終了コード 2 で終わる。
+    のとき (判断モデルを画面で選ぶ --live-view を除く)、実機と実行ディレクトリーに触れる前にこれを確かめ、誤りがあれば終了コード 2 で終わる。
     """
     if environ.get(TYPESAFE_API_KEY_ENV, "").strip():
         return []

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from switch2_layers.orchestrator.decision_model_switch import DecisionModelKind
 from switch2_layers.orchestrator.decision_types import Action, DelegateStart
 from switch2_layers.orchestrator.delegate_adjustment import AdjustmentSwitch
 from switch2_layers.orchestrator.live_exhibit import ExhibitNote, input_label
@@ -102,6 +103,7 @@ class LiveTrial:
     ) -> None:
         self.game_name = game_name
         self.adjustments = AdjustmentSwitch()
+        self.decision_model = DecisionModelKind.JEV
         self.conditions_enabled = False
         self.execution_conditions_enabled = False
         self.condition_revision = 0
@@ -271,6 +273,7 @@ class LiveTrial:
                     if actions is not None
                     else None,
                     "handling": record.handling,
+                    "model": record.model,
                     "sent": record.t_sent,
                     "received": record.t_received,
                 }
@@ -378,6 +381,19 @@ class LiveTrial:
                 )
             elif probability <= 0.2:
                 self._game_over_screen = False
+
+    def set_decision_model(self, model: DecisionModelKind) -> None:
+        """次の要求から使う判断モデルを替える。切り替え前に送った委任の要求の応答は使わない。"""
+        with self.adjustments.lock:
+            if self.decision_model is model:
+                return
+            self.decision_model = model
+            # controller が委任の通し番号を進め、前の番号の応答を ignored にする
+            self.condition_revision += 1
+            self.adjustments.wake.set()
+        # 前のモデルに渡した画像と思考時間を、替えた後のモデルのものとして画面に出さない
+        self.update(jev_thinking=False)
+        self.update(images=(), jev_last_thinking_seconds=None)
 
     def set_conditions(self, enabled: bool, *, execution: bool = False) -> None:
         with self.adjustments.lock:

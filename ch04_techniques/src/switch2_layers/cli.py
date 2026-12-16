@@ -126,6 +126,12 @@ from switch2_layers.middle.system_screen_middle import (
     SystemScreenMiddle,
 )
 from switch2_layers.orchestrator.claude_session_command import ORCHESTRATOR_MODEL
+from switch2_layers.orchestrator.decision_model_switch import (
+    DECISION_MODEL_KEY_ENVS,
+    DecisionModelKind,
+    DecisionModelSwitch,
+    available_decision_models,
+)
 from switch2_layers.orchestrator.delegate_loop import (
     DELEGATE_IMAGE_WIDTH_MAX,
     DELEGATE_IMAGE_WIDTH_MIN,
@@ -209,7 +215,8 @@ from switch2_layers.settings import (
     safety_api_key_errors,
     typesafe_api_key_errors,
 )
-from switch2_layers.surface.jev_client import JevClient
+from switch2_layers.surface.decisions_client import DecisionsClient
+from switch2_layers.surface.jev_client import ClosableAsker, JevClient
 from switch2_layers.surface.surface_assembly import (
     SurfaceAssembly,
     build_surface_assembly,
@@ -219,6 +226,9 @@ from switch2_layers.system_screen.system_screen_references import SYSTEM_SCREEN_
 PROG = "switch2-layers"
 # 範囲の誤りで返す終了コード (argparse の使い方の誤りと同じ)
 EXIT_USAGE = 2
+LIVE_VIEW_KEY_ERROR = "--live-view needs the environment variable " + " or ".join(
+    DECISION_MODEL_KEY_ENVS.values()
+)
 # run --mode advisor だけで必須にする引数 (Namespace の属性名, 起動引数の名前)
 ADVISOR_REQUIRED_OPTIONS: tuple[tuple[str, str], ...] = (
     ("software", "--software"),
@@ -1043,6 +1053,21 @@ def create_monitor_client(environ: Mapping[str, str]) -> JevClient:
     return JevClient(api_key)
 
 
+def create_decision_model_switch(
+    environ: Mapping[str, str], live: LiveTrial
+) -> DecisionModelSwitch:
+    """ライブモニターの試行の要求を、live で選ばれている判断モデルに送るものを作る。API キーがあるモデルだけを入れる。"""
+    askers: dict[DecisionModelKind, ClosableAsker] = {}
+    for model in available_decision_models(environ):
+        if model is DecisionModelKind.JEV:
+            askers[model] = create_monitor_client(environ)
+        else:
+            askers[model] = DecisionsClient(
+                environ[DECISION_MODEL_KEY_ENVS[model]].strip()
+            )
+    return DecisionModelSwitch(askers, lambda: live.decision_model)
+
+
 def run_command(args: argparse.Namespace) -> int:
     """run の処理。終了コードを返す。
 
@@ -1191,13 +1216,19 @@ def _run_delegate_command(settings: RunSettings, args: argparse.Namespace) -> in
     (os.environ) にする (誤りがあれば標準エラー出力に書き、EXIT_USAGE を返す。実機にも実行ディレクトリーにも触れない)。
     create_monitor_client(os.environ) で作ったクライアントを、委任の要求の送り先として OrchestratorLayersParts の
     monitor に渡す。終了コードは advisor と同じ。
+    --live-view では、判断モデルを画面で切り替えるため、3 はどれか 1 つの判断モデルの API キーがあるかの確かめにし、
+    委任と安全の監視の要求を create_decision_model_switch で作ったものに送る。
     """
     try:
         instruction = load_initial_instruction(args.instruction, args.instruction_file)
     except InitialInstructionError as error:
         _print_errors([str(error)])
         return EXIT_USAGE
-    key_errors = delegate_api_key_errors(os.environ)
+    if args.live_view:
+        decision_models = available_decision_models(os.environ)
+        key_errors = [] if decision_models else [LIVE_VIEW_KEY_ERROR]
+    else:
+        key_errors = delegate_api_key_errors(os.environ)
     if key_errors:
         _print_errors(key_errors)
         return EXIT_USAGE
@@ -1213,6 +1244,7 @@ def _run_delegate_command(settings: RunSettings, args: argparse.Namespace) -> in
             functools.partial(_play_delegate, settings),
             count_game_overs=settings.safety is SafetyKind.JEV,
             agent_label=f"{harness} · {model} · effort {settings.orchestrator_effort}",
+            decision_models=decision_models,
             **({"adjustments_enabled": True} if settings.delegate_adjustments else {}),
             **({"conditions_enabled": True} if settings.delegate_conditions else {}),
             **(
@@ -1227,13 +1259,26 @@ def _run_delegate_command(settings: RunSettings, args: argparse.Namespace) -> in
 def _play_delegate(
     settings: RunSettings, instruction: str | None, live: LiveTrial | None = None
 ) -> int:
-    safety = build_safety_assembly(
-        settings.safety,
-        _typesafe_api_key(settings.safety is SafetyKind.JEV),
-        on_game_over=live.observe_game_over if live else None,
-    )
+    if live:
+        # 安全の監視と委任の要求は別のスレッドから送るため、送り先 (HTTP のクライアント) も別に作る
+        safety = build_safety_assembly(
+            settings.safety,
+            None,
+            on_game_over=live.observe_game_over,
+            client=create_decision_model_switch(os.environ, live)
+            if settings.safety is SafetyKind.JEV
+            else None,
+        )
+    else:
+        safety = build_safety_assembly(
+            settings.safety, _typesafe_api_key(settings.safety is SafetyKind.JEV)
+        )
     try:
-        jev = create_monitor_client(os.environ)
+        jev = (
+            create_decision_model_switch(os.environ, live)
+            if live
+            else create_monitor_client(os.environ)
+        )
         try:
             return _run_with_hardware(
                 settings,

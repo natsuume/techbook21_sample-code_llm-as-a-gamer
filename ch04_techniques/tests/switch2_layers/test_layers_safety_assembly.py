@@ -86,3 +86,19 @@ def test_jev_assembly_without_api_key_is_an_error(api_key):
         build_safety_assembly(SafetyKind.JEV, api_key, load_references=loader)
     # API キーの誤りは、見本の画像を読む前に分かる
     assert loader.count == 0
+
+
+def test_jev_assembly_uses_and_closes_the_given_client_without_an_api_key():
+    class Client:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    client = Client()
+    assembly = build_safety_assembly(
+        SafetyKind.JEV, None, load_references=ReferenceLoader(), client=client
+    )
+    assert assembly.checker.client is client
+    assembly.close()
+    assert client.closed

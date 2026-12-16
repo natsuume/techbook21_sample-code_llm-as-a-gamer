@@ -29,6 +29,7 @@ const notesDialog = el("notes-dialog");
 const safetyDialog = el("safety-dialog");
 const safetyLabels = { online: "オンライン機能", purchase: "ショップ・購入・課金", system_settings: "本体設定・データ管理" };
 const [harness, ...modelDetails] = el("main-agent").textContent.split(" · ");
+// jev は委任で操作を選ぶモデル。表示名は、選択中のモデルに合わせて applyModelName が替える。
 const ownerNames = { main: harness, jev: "Jev" };
 el("main-agent").textContent = harness;
 el("main-batch-name").textContent = harness;
@@ -56,7 +57,7 @@ function applyLayout() {
   const direct = effective === "direct";
   if (document.body.dataset.layout !== effective) document.body.dataset.layout = effective;
   setText("layout-detail", (genre || "ジャンル推定待ち") + " · " +
-    (direct ? "直接操作を表示中" : "Jev 連携を表示中"));
+    (direct ? "直接操作を表示中" : ownerNames.jev + " 連携を表示中"));
 }
 try { selectLayout(localStorage.getItem(layoutKey)); } catch { selectLayout("auto"); }
 layout.addEventListener("change", () => {
@@ -76,7 +77,33 @@ function setText(id, value) {
   if (node.textContent !== value) node.textContent = value;
 }
 
+function applyModelName(model, name) {
+  document.body.dataset.decisionModel = model;
+  if (ownerNames.jev === name) return;
+  ownerNames.jev = name;
+  for (const node of document.querySelectorAll("[data-model-text]")) {
+    node.textContent = node.dataset.modelText.replace("{model}", name);
+  }
+  for (const node of document.querySelectorAll("[data-model-label]")) {
+    node.setAttribute("aria-label", node.dataset.modelLabel.replace("{model}", name));
+  }
+}
+
+function syncDecisionModel() {
+  const select = el("decision-model");
+  select.disabled = !connected || pending || !state;
+  if (!state) return;
+  if (!pending && select.value !== state.decision_model) select.value = state.decision_model;
+  const missing = [];
+  for (const option of select.options) {
+    option.disabled = !state.available_decision_models.includes(option.value);
+    if (option.disabled) missing.push(option.text + " は " + option.dataset.key + " が未設定のため選べません");
+  }
+  setText("decision-model-detail", missing.join(" · ") || "次の要求から切り替わります");
+}
+
 function controls() {
+  syncDecisionModel();
   el("open-notes").disabled = !connected || !state?.generation;
   const active = ["running", "stopping", "switching", "review"].includes(state?.phase);
   for (const id of ["end-review", "continue-review"]) {
@@ -207,7 +234,7 @@ function renderInstructions(lines) {
 }
 
 function renderMacros(next) {
-  const key = JSON.stringify([next.macros, next.macro_descriptions, next.adjustable_macros, next.adjustments_enabled]);
+  const key = JSON.stringify([next.macros, next.macro_descriptions, next.adjustable_macros, next.adjustments_enabled, ownerNames.jev]);
   if (key !== previousMacros) {
     previousMacros = key;
     const rows = Object.entries(next.macros).map(([name, actions]) => {
@@ -228,7 +255,7 @@ function renderMacros(next) {
         badge.classList.toggle("off", !next.adjustments_enabled);
         badge.textContent = next.adjustments_enabled ? "多段" : "多段・オフ";
         badge.title = next.adjustments_enabled
-          ? "この行動が選ばれると、Jev が2段目で入力を調整します"
+          ? "この行動が選ばれると、" + ownerNames.jev + " が2段目で入力を調整します"
           : "入力調整がオフのため、固定マクロを実行します";
         row.prepend(badge);
       }
@@ -257,6 +284,10 @@ function renderHistory(next) {
     const time = document.createElement("small");
     time.textContent = d.received.toFixed(2) + " s";
     time.title = "要求 " + d.sent.toFixed(2) + " s";
+    const model = document.createElement("b");
+    model.className = "row-model";
+    model.textContent = [...el("decision-model").options].find(o => o.value === d.model)?.text || "";
+    row.dataset.model = d.model || "";
     const action = document.createElement("strong");
     action.textContent = d.action ?? "—";
     let description = d.description;
@@ -264,7 +295,7 @@ function renderHistory(next) {
     if (d.action === "none") description = "現在の操作を続ける";
     if (d.action === "return_control") description = "操作権の返却を要求";
     const text = document.createElement("span");
-    text.append(action);
+    text.append(model, action);
     if (description) text.append(": " + description);
     row.append(time, text);
     rows.prepend(row);
@@ -333,6 +364,7 @@ function render(next) {
     el("main-history").replaceChildren();
   }
   state = next;
+  applyModelName(next.decision_model, next.decision_model_label);
   applyLayout();
   syncPreview();
   if (dialog.open && formAction === "switch" && next.phase !== "running") dialog.close();
@@ -427,6 +459,8 @@ async function command(action, decision) {
     const body = {generation: state.generation};
     if (["adjustments", "conditions", "execution-conditions"].includes(action)) {
       body.enabled = decision;
+    } else if (action === "decision-model") {
+      body.model = decision;
     } else if (action === "review") {
       body.alert_id = state.safety_alert.id;
       body.decision = decision;
@@ -664,6 +698,7 @@ el("start-form").addEventListener("submit", (event) => {
   if (!el("start").disabled) command(formAction);
 });
 el("stop").addEventListener("click", () => command("stop"));
+el("decision-model").addEventListener("change", event => command("decision-model", event.target.value));
 el("adjustments").addEventListener("change", event => command("adjustments", event.target.checked));
 el("conditions").addEventListener("change", event => command("conditions", event.target.checked));
 el("execution-conditions").addEventListener("change", event => command("execution-conditions", event.target.checked));

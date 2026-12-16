@@ -14,7 +14,7 @@ from switch2_layers.safety.fake_safety import FakeSafetyChecker
 from switch2_layers.safety.jev_safety import JevSafetyChecker
 from switch2_layers.safety.safety_types import SafetyChecker
 from switch2_layers.settings import SafetyKind
-from switch2_layers.surface.jev_client import JevClient
+from switch2_layers.surface.jev_client import ClosableAsker, JevClient
 from switch2_layers.system_screen.system_screen_references import (
     load_reference_images,
 )
@@ -40,6 +40,7 @@ def build_safety_assembly(
         [], Mapping[str, tuple[bytes, ...]]
     ] = load_reference_images,
     on_game_over: Callable[[float], None] | None = None,
+    client: ClosableAsker | None = None,
 ) -> SafetyAssembly:
     """kind (--safety の値) に合わせて SafetyAssembly を作る。
 
@@ -50,14 +51,16 @@ def build_safety_assembly(
       client = surface.jev_client.JevClient(api_key, client=http_client)、
       checker = safety.jev_safety.JevSafetyChecker(client, reference_images)、close は client.close。
       ValueError と見本の画像の読み込みの例外は、HTTP のクライアントを作る前に出す
+      client を渡せば、JevClient を作らずにそれを使う (api_key と http_client は使わない)。close はそれを閉じる
     HTTP の要求は送らない (Jev を呼ぶのは check のとき)。
     """
     if kind is SafetyKind.FAKE:
         return SafetyAssembly(checker=FakeSafetyChecker(), close=_do_nothing)
-    if not api_key:
+    if client is None and not api_key:
         raise ValueError("the jev safety monitor needs an API key")
     reference_images = load_references()
-    client = JevClient(api_key, client=http_client)
+    if client is None:
+        client = JevClient(api_key, client=http_client)
     return SafetyAssembly(
         checker=JevSafetyChecker(client, reference_images, on_game_over=on_game_over),
         close=client.close,

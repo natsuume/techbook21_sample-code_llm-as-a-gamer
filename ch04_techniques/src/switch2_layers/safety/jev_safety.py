@@ -1,7 +1,8 @@
 """TypeSafe Jev に安全の問いを送る SafetyChecker (JevSafetyChecker)。
 
 要求の送り方と応答の読み方は surface と同じ surface.jev_client.JevClient を使う (モデル jev-1.14.0、API キーは
-環境変数 TYPESAFE_API_KEY)。JevClient.ask の答えは応答の usage も持つので、それを safety.jsonl に書く。
+環境変数 TYPESAFE_API_KEY)。ライブモニターで判断モデルを Decisions API に切り替えている間は、同じ問いをそちらに送る
+(orchestrator.decision_model_switch.DecisionModelSwitch)。ask の答えは応答の usage も持つので、それを safety.jsonl に書く。
 1 回の要求に、今のフレーム 1 枚と見本の画像 (見本 1 つに 1 枚) を入れる。見本の画像のバイト列は作るときに受け取り
 (run の始めに 1 回読む。safety.safety_assembly)、参照文字列は要求ごとに新しく振る。
 """
@@ -16,7 +17,7 @@ from switch2_layers.safety.safety_questions import (
 )
 from switch2_layers.safety.safety_types import SafetyAnswer
 from switch2_layers.surface.jev_client import (
-    JevClient,
+    ClosableAsker,
     JevImage,
     new_asset_reference,
 )
@@ -41,7 +42,7 @@ GAME_OVER_QUESTION = SurfaceQuestion(
 class JevSafetyChecker:
     """SafetyChecker の実装。1 回の check で Jev に要求を 1 回送る (再試行しない)。
 
-    client             Jev の HTTP の呼び出し (close は作った側が行う)
+    client             要求の送り先。既定は Jev で、ライブモニターでは選ばれている判断モデル (close は作った側が行う)
     reference_images   見本の名前 → 見本の画像の JPEG のバイト列のタプル
                        (system_screen.system_screen_references.load_reference_images の値)。
                        SYSTEM_SCREEN_NAMES のすべての名前に、画像が 1 枚ずつあること
@@ -50,7 +51,7 @@ class JevSafetyChecker:
 
     def __init__(
         self,
-        client: JevClient,
+        client: ClosableAsker,
         reference_images: Mapping[str, tuple[bytes, ...]],
         make_reference: Callable[[], str] = new_asset_reference,
         on_game_over: Callable[[float], None] | None = None,

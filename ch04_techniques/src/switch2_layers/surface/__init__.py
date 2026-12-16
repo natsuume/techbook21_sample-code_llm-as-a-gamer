@@ -4,6 +4,7 @@
 
 TypeSafe Jev を呼ぶ実装 (jev_surface) と、その部品:
     jev_client           Jev の HTTP の呼び出しと応答の読み取り
+    decisions_client     Jev と同じ問いを OpenAI Decisions API に送るクライアント (委任型のライブモニターで使う)
     surface_questions    問いの定義と、state に入れる役割と規則の説明
     action_rules         答えから操作などを決める規則
     box_targets          box で取る対象の一覧 (box_targets.md) の読み込み

@@ -29,17 +29,23 @@
       <select id="layout">
         <option value="auto">自動（ジャンル推定）</option>
         <option value="direct">直接操作</option>
-        <option value="delegate">Jev 連携</option>
+        <option value="delegate" data-model-text="{model} 連携">Jev 連携</option>
       </select>
       <small id="layout-detail" aria-live="polite"></small>
+      <label for="decision-model">操作の選択と安全監視のモデル</label>
+      <select id="decision-model" aria-describedby="decision-model-detail" disabled>
+        <option value="jev" data-key="TYPESAFE_API_KEY">Jev</option>
+        <option value="decisions" data-key="OPENAI_API_KEY">Decisions API</option>
+      </select>
+      <small id="decision-model-detail">次の要求から切り替わります</small>
       <button id="open-notes" aria-haspopup="dialog" disabled>メモ一覧</button>
       <button id="open-switch" aria-haspopup="dialog" hidden disabled>ゲームを切り替え</button>
       <button id="stop" popovertarget="exhibit-tools" popovertargetaction="hide" hidden disabled>試行を終了</button>
-      <label for="adjustments">Jev の入力調整（実験）</label>
+      <label for="adjustments" data-model-text="{model} の入力調整（実験）">Jev の入力調整（実験）</label>
       <input id="adjustments" type="checkbox" disabled>
-      <label for="conditions">Jev の条件付き候補（実験）</label>
+      <label for="conditions" data-model-text="{model} の条件付き候補（実験）">Jev の条件付き候補（実験）</label>
       <input id="conditions" type="checkbox" disabled>
-      <label for="execution-conditions">Jev の実行条件で繰り上げ（実験）</label>
+      <label for="execution-conditions" data-model-text="{model} の実行条件で繰り上げ（実験）">Jev の実行条件で繰り上げ（実験）</label>
       <input id="execution-conditions" type="checkbox" disabled>
       <label for="theme">画面の配色</label>
       <select id="theme">
@@ -56,10 +62,10 @@
         <section class="screen" aria-label="キャプチャー映像">
           <video id="preview" aria-label="ゲーム映像" autoplay muted playsinline hidden></video><span id="preview-hint">映像待機中</span>
         </section>
-        <section class="panel delegate-view" aria-label="Jev への指示と登録マクロ">
+        <section class="panel delegate-view" data-model-label="{model} への指示と登録マクロ" aria-label="Jev への指示と登録マクロ">
           <div class="briefing">
             <section class="brief-block">
-              <h3>Jev への指示</h3>
+              <h3 data-model-text="{model} への指示">Jev への指示</h3>
               <div class="brief-scroll" tabindex="0">
                 <div id="tasks">委任待ち</div>
               </div>
@@ -89,18 +95,18 @@
       </div>
       <div class="agents">
         <section class="input-batch jev-batch delegate-view" aria-labelledby="jev-batch-label">
-          <h3 id="jev-batch-label">Jev に渡した画像 <span id="jev-count">0 枚</span></h3>
+          <h3 id="jev-batch-label"><span data-model-text="{model} に渡した画像">Jev に渡した画像</span> <span id="jev-count">0 枚</span></h3>
           <div class="batch-frames" id="jev-frames" tabindex="0"></div>
         </section>
         <section class="panel delegate-view" id="jev-panel">
           <div class="agent-summary">
-            <div class="agent-id"><h2>Jev</h2><span class="agent-role">操作を選ぶ</span><span class="owner-label">操作権あり</span></div>
+            <div class="agent-id"><h2 data-model-text="{model}">Jev</h2><span class="agent-role">操作を選ぶ</span><span class="owner-label">操作権あり</span></div>
             <div class="current-time"><span id="jev-status">状態</span><strong><span id="jev-current">待機</span><small hidden> 秒</small></strong></div>
             <div class="previous-time"><span>前回の思考</span><strong><span id="jev-previous">—</span><small hidden> 秒</small></strong></div>
           </div>
-          <div class="panel-body" tabindex="0" aria-label="Jev の決定">
+          <div class="panel-body" tabindex="0" data-model-label="{model} の決定" aria-label="Jev の決定">
             <div class="history-caption"><p id="decision-empty">委任待ち</p><p id="request-time"></p></div>
-            <ol id="decision-history" aria-label="Jev の操作履歴（新しい順）"></ol>
+            <ol id="decision-history" data-model-label="{model} の操作履歴（新しい順）" aria-label="Jev の操作履歴（新しい順）"></ol>
           </div>
         </section>
         <section class="panel direct-view moves-panel" aria-labelledby="moves-heading">
