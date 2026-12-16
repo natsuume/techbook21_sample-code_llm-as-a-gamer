@@ -2074,6 +2074,7 @@ def test_run_orchestrator_defaults_follow_the_issue():
     assert args.mode == "orchestrator"
     assert args.orchestrator_effort == "medium"
     assert args.rotate_tokens == 120_000
+    assert args.async_handoff
     assert args.turn_timeout == 120.0
     assert args.max_decision_errors == 3
     assert args.monitor_threshold == 0.5
@@ -2125,6 +2126,7 @@ def test_run_settings_from_args_copy_the_mode_and_orchestrator_values():
             "xhigh",
             "--rotate-tokens",
             "90000",
+            "--no-async-handoff",
             "--turn-timeout",
             "30.5",
             "--max-decision-errors",
@@ -2139,6 +2141,7 @@ def test_run_settings_from_args_copy_the_mode_and_orchestrator_values():
     assert settings.mode is RunMode.ORCHESTRATOR
     assert settings.orchestrator_effort == "xhigh"
     assert settings.rotate_tokens == 90_000
+    assert not settings.async_handoff
     assert settings.turn_timeout_s == 30.5
     assert settings.max_decision_errors == 2
     assert settings.monitor_threshold == 0.6
@@ -2382,6 +2385,7 @@ def test_run_delegate_defaults_are_1280_and_5():
     assert args.mode == "delegate"
     assert args.delegate_image_width == 1280
     assert args.max_delegate_errors == 5
+    assert not args.delegate_adjustments
 
 
 def test_run_delegate_does_not_need_software_or_user():
@@ -2393,11 +2397,19 @@ def test_run_delegate_does_not_need_software_or_user():
 
 def test_run_settings_from_args_copy_the_delegate_values():
     args = build_parser().parse_args(
-        [*DELEGATE, "--delegate-image-width", "640", "--max-delegate-errors", "3"]
+        [
+            *DELEGATE,
+            "--delegate-image-width",
+            "640",
+            "--max-delegate-errors",
+            "3",
+            "--delegate-adjustments",
+        ]
     )
     settings = run_settings_from_args(args)
     assert settings.delegate_image_width == 640
     assert settings.max_delegate_errors == 3
+    assert settings.delegate_adjustments
 
 
 @pytest.mark.parametrize(
@@ -2568,3 +2580,98 @@ def test_run_orchestrator_with_codex_passes_the_agent_to_app(monkeypatch):
     [(settings, _)] = recorded.created
     assert settings.agent.value == "codex"
     assert settings.codex_model == "gpt-6.2-sol"
+
+
+@pytest.mark.parametrize(
+    ("agent_args", "expected_label"),
+    [
+        ([], "Claude Code · claude-opus-5-5 · effort medium"),
+        (
+            [
+                "--agent",
+                "codex",
+                "--codex-model",
+                "custom-model",
+                "--orchestrator-effort",
+                "high",
+            ],
+            "Codex · custom-model · effort high",
+        ),
+    ],
+)
+def test_live_view_opens_before_hardware_and_creates_a_fresh_run_for_each_start(
+    monkeypatch,
+    agent_args,
+    expected_label,
+):
+    from switch2_layers.orchestrator import live_web
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts-test")
+    recorded = stub_orchestrator_run(monkeypatch)
+
+    def open_monitor(instruction, play, count_game_overs, *, agent_label):
+        assert instruction == INSTRUCTION
+        assert not count_game_overs
+        assert agent_label == expected_label
+        assert recorded.created == []
+        for edited in ("最初の試行", "次の試行"):
+            trial = live_web.LiveTrial()
+            assert play(edited, trial) == 0
+            _, parts = recorded.created[-1]
+            assert parts.live is trial
+            assert parts.initial_instruction == edited
+            assert trial.snapshot().reason == REASON_INTERRUPTED
+            assert recorded.clients[-1].closed
+        return 0
+
+    monkeypatch.setattr(live_web, "open_live_monitor", open_monitor)
+    assert (
+        main(
+            [
+                *DELEGATE,
+                "--live-view",
+                "--instruction",
+                INSTRUCTION,
+                "--safety",
+                "fake",
+                *agent_args,
+            ]
+        )
+        == 0
+    )
+    assert len(recorded.created) == 2
+
+
+@pytest.mark.parametrize("base", [RUN, ORCHESTRATOR])
+def test_live_view_requires_delegate_mode(base, capsys):
+    assert main([*base, "--live-view"]) == 2
+    assert "--live-view requires --mode delegate" in capsys.readouterr().err
+
+
+def test_live_view_early_stop_sets_interrupted_reason_without_starting_capture(
+    monkeypatch,
+):
+    from switch2_layers.orchestrator import live_web
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts-test")
+    recorded = stub_orchestrator_run(monkeypatch)
+    capture_started = []
+
+    def fail_if_capture_started(*args, **kwargs):
+        capture_started.append((args, kwargs))
+        raise AssertionError("Capture must not start when stop is already requested")
+
+    monkeypatch.setattr(cli, "Capture", fail_if_capture_started)
+
+    def open_monitor(_instruction, play, count_game_overs, *, agent_label):
+        trial = live_web.LiveTrial()
+        trial.stop_requested.set()
+        assert play("初期指示", trial) == 0
+        assert trial.snapshot().reason == REASON_INTERRUPTED
+        return 0
+
+    monkeypatch.setattr(live_web, "open_live_monitor", open_monitor)
+    assert main([*DELEGATE, "--live-view", "--safety", "fake"]) == 0
+    assert capture_started == []
+    assert recorded.created == []
+    assert recorded.clients[-1].closed

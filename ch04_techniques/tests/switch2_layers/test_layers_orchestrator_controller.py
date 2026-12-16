@@ -49,11 +49,13 @@ from switch2_layers.orchestrator.decision_types import (
     RepeatMode,
     WaitAction,
 )
+from switch2_layers.orchestrator.delegate_adjustment import read_adjustment
 from switch2_layers.orchestrator.delegate_loop import (
     MAIN_STOP_DETAIL,
     RUN_STOP_DETAIL,
     DelegateSettings,
 )
+from switch2_layers.orchestrator.live_trial import LiveTrial
 from switch2_layers.orchestrator.monitor_questions import MONITOR_INSTRUCTIONS
 from switch2_layers.orchestrator.orchestrator_controller import (
     MONITOR_FRAME_SETTLE_S,
@@ -2090,6 +2092,7 @@ def make_delegate_harness(
     *,
     max_errors: int = 5,
     started: bool = True,
+    live: LiveTrial | None = None,
 ) -> Harness:
     """委任型の OrchestratorController を作って run のスレッドを起動し、started なら set_started を呼ぶ。
 
@@ -2123,6 +2126,7 @@ def make_delegate_harness(
             wait=rounds.wait,
             latest_frames=delegate_frames.snapshot,
             buffered_frames=delegate_frames.frames,
+            live=live,
             run_log=RunLog(paths.run_log, clock),
         ),
         OrchestratorSettings(
@@ -2395,6 +2399,147 @@ def test_delegate_answer_after_the_delegation_ends_is_not_used(tmp_path, cleanup
     h.wait_rounds()
     assert h.sender.press_starts("A") == []
     assert delegate_rows(h)[0]["handling"] == "ignored"
+
+
+@pytest.mark.parametrize("presentation", [False, True])
+@pytest.mark.parametrize("execution", [False, True])
+def test_independent_conditions_choose_from_one_action_response(
+    tmp_path, cleanups, presentation, execution
+):
+    from switch2_layers.orchestrator.delegate_conditions import Condition
+
+    live = LiveTrial()
+    live.set_conditions(presentation)
+    live.set_conditions(execution, execution=True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    choices = (
+        dataclasses.replace(
+            ATTACK, when={"visible": True}, execute_when={"ready": True}
+        ),
+        dataclasses.replace(GUARD, execute_when={"ready": False}),
+    )
+    rules = {"visible": Condition("表示中か"), "ready": Condition("使用可能か")}
+    h.controller.apply(
+        Decision(
+            macros_set=DELEGATE_MACROS,
+            delegate=delegate_start(choices=choices, conditions=rules),
+        )
+    )
+    request = h.wait_request(1)
+    if presentation or execution:
+        assert [q.name for q in request.questions] == ["visible", "ready"]
+        h.jev.respond(
+            JevAnswers(choices={}, nouls={"visible": 0.1, "ready": 0.1}, boxes={})
+        )
+        request = h.wait_request(2)
+    options = [c.name for c in request.question.choices]
+    assert ("attack" in options) == (not presentation)
+    scores = {"attack": 0.8, "guard": 0.15}
+    h.jev.respond(answer(request, **{name: scores.get(name, 0) for name in options}))
+    expected = "guard" if presentation or execution else "attack"
+    h.wait_pressed({"B"} if expected == "guard" else {"A"})
+    wait_delegate_rows(h, 1)
+    row = delegate_rows(h)[0]
+    assert row["chosen"] == expected
+    if execution:
+        assert row["conditions"]["preferred"] == ("guard" if presentation else "attack")
+        assert row["conditions"]["executable_options"] == [
+            "none",
+            "guard",
+            "return_control",
+        ]
+
+
+@pytest.mark.parametrize("fallback", ["none", "return_control"])
+def test_unknown_execution_conditions_leave_reserved_options(
+    tmp_path, cleanups, fallback
+):
+    from switch2_layers.orchestrator.delegate_conditions import Condition
+
+    live = LiveTrial()
+    live.set_conditions(True, execution=True)
+    live.adjustments.set(True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    decision = adjustable_guard()
+    choices = tuple(
+        dataclasses.replace(c, execute_when={"ready": c.name == "attack"})
+        for c in decision.delegate.choices
+    )
+    h.controller.apply(
+        dataclasses.replace(
+            decision,
+            delegate=delegate_start(
+                choices=choices, conditions={"ready": Condition("点灯中か")}
+            ),
+        )
+    )
+    h.wait_request(1)
+    h.jev.respond(JevError("timeout"))
+    request = h.wait_request(2)
+    h.jev.respond(answer(request, guard=0.7, **{fallback: 0.3}))
+    wait_delegate_rows(h, 1)
+    row = delegate_rows(h)[0]
+    assert row["conditions"]["preferred"] == "guard"
+    assert row["conditions"]["executable_options"] == ["none", "return_control"]
+    assert row["chosen"] == fallback and row["handling"] == "continued"
+    assert not h.sender.pressed_now()
+
+
+def test_condition_batch_filters_and_rechecks_hidden_choices(tmp_path, cleanups):
+    from switch2_layers.orchestrator.delegate_conditions import Condition
+
+    live = LiveTrial()
+    live.set_conditions(True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    rules = {"ready": Condition("準備完了か"), "sword": Condition("剣が見えるか")}
+    choices = (
+        dataclasses.replace(ATTACK, when={"ready": True, "sword": True}),
+        dataclasses.replace(GUARD, when={"ready": False}),
+    )
+    h.controller.apply(
+        Decision(
+            macros_set=DELEGATE_MACROS,
+            delegate=delegate_start(choices=choices, conditions=rules),
+        )
+    )
+    first = h.wait_request(1)
+    assert [q.name for q in first.questions] == ["ready", "sword"]
+    assert len(first.images) == 1
+    h.jev.respond(JevError("unavailable"))
+    selection = h.wait_request(2)
+    assert [c.name for c in selection.question.choices] == ["none", "return_control"]
+    h.jev.respond(answer(selection, none=1.0))
+    wait_delegate_rows(h, 1)
+    assert delegate_rows(h)[0]["conditions"]["values"] == {"ready": None, "sword": None}
+    h.set_time(0.3)
+    second = h.wait_request(3)
+    assert [q.name for q in second.questions] == ["ready", "sword"]
+    h.jev.respond(JevAnswers(choices={}, nouls={"ready": 0.1, "sword": 0.9}, boxes={}))
+    selection = h.wait_request(4)
+    assert [c.name for c in selection.question.choices] == [
+        "none",
+        "guard",
+        "return_control",
+    ]
+    h.jev.respond(answer(selection, guard=1.0))
+    h.wait_pressed({"B"})
+    h.set_time(0.6)
+    h.wait_request(5)
+    live.set_conditions(False)
+    h.jev.respond(JevAnswers(choices={}, nouls={"ready": 1.0, "sword": 1.0}, boxes={}))
+    stale = h.wait_request(6)
+    h.jev.respond(answer(stale, attack=1.0))
+    wait_delegate_rows(h, 3)
+    assert delegate_rows(h)[2]["handling"] == "ignored"
+    assert not h.sender.press_starts("A")
+    h.set_time(0.9)
+    unfiltered = h.wait_request(7)
+    assert [c.name for c in unfiltered.question.choices] == [
+        "none",
+        "attack",
+        "guard",
+        "return_control",
+    ]
 
 
 DODGE = DelegateChoice(name="dodge", description="上に動いて衝撃波をよける")
@@ -2691,3 +2836,174 @@ def test_delegate_stop_of_the_run_records_the_chosen_counts(tmp_path, cleanups):
         ("return_control", 0),
     ]
     assert row["failures"] == 0
+
+
+def adjustable_guard():
+    adjust = read_adjustment(
+        {
+            "groups": [
+                [
+                    {"label": "弱く短く", "buttons": ["A"], "seconds": 0.1},
+                    {"label": "強く長く", "buttons": ["X"], "seconds": 3},
+                ]
+            ]
+        }
+    )
+    guard = dataclasses.replace(GUARD, adjust=adjust)
+    return Decision(
+        macros_set=DELEGATE_MACROS, delegate=delegate_start(choices=(ATTACK, guard))
+    )
+
+
+@pytest.mark.parametrize("disable_during_adjustment", [False, True])
+def test_execution_conditions_promote_adjusted_macro(
+    tmp_path, cleanups, disable_during_adjustment
+):
+    from switch2_layers.orchestrator.delegate_conditions import Condition
+
+    live = LiveTrial()
+    live.set_conditions(True, execution=True)
+    live.adjustments.set(True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    decision = adjustable_guard()
+    attack, guard = decision.delegate.choices
+    h.controller.apply(
+        dataclasses.replace(
+            decision,
+            delegate=delegate_start(
+                choices=(
+                    dataclasses.replace(attack, execute_when={"ready": True}),
+                    guard,
+                ),
+                conditions={"ready": Condition("点灯中か")},
+            ),
+        )
+    )
+    h.wait_request(1)
+    h.jev.respond(JevAnswers(choices={}, nouls={"ready": 0.1}, boxes={}))
+    request = h.wait_request(2)
+    h.jev.respond(answer(request, attack=0.7, guard=0.3))
+    adjust = h.wait_request(3)
+    assert adjust.question.name == "adjust_0"
+    assert not h.sender.press_starts("A")
+    if disable_during_adjustment:
+        live.set_conditions(False, execution=True)
+    h.jev.respond(answer(adjust, v1=1))
+    wait_delegate_rows(h, 2)
+    selection, adjusted = delegate_rows(h)
+    assert selection["conditions"]["preferred"] == "attack"
+    assert selection["chosen"] == adjusted["chosen"] == "guard"
+    if disable_during_adjustment:
+        assert adjusted["handling"] == "ignored"
+        assert not h.sender.press_starts("X")
+    else:
+        assert adjusted["handling"] == "started"
+        h.wait_pressed({"X"})
+        assert h.controller.take_events().delegation.last_pick.name == "guard"
+
+
+def test_adjustment_uses_latest_image_then_off_releases_and_uses_fixed_macro(
+    tmp_path, cleanups
+):
+    live = LiveTrial()
+    live.adjustments.set(True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    h.controller.apply(adjustable_guard())
+    first = h.wait_request(1)
+    h.jev.respond(answer(first, guard=1))
+    second = h.wait_request(2)  # 時計を進めず、通常の0.2秒待ちを挟まずに送る。
+    assert len(first.images) == 5 and len(second.images) == 1
+    assert second.question.name == "adjust_0"
+    assert second.state["fallback_input"]["buttons"] == ["B"]
+    assert [c.description for c in second.question.choices] == ["弱く短く", "強く長く"]
+    assert not h.sender.pressed_now()
+    h.jev.respond(answer(second, v1=1))
+    h.wait_pressed({"X"})
+    wait_delegate_rows(h, 2)
+    row = delegate_rows(h)[1]
+    assert row["handling"] == "started"
+    assert row["adjustment"]["labels"] == ["強く長く"]
+    assert row["adjustment"]["input"] == {
+        "type": "press",
+        "buttons": ["X"],
+        "seconds": 3,
+    }
+    live.adjustments.set(False)
+    h.wait_pressed(set())
+    h.set_time(0.201)
+    h.jev.respond(answer(h.wait_request(3), guard=1))
+    h.wait_pressed({"B"})
+    assert h.jev.request_count() == 3
+
+
+@pytest.mark.parametrize("invalidate", ["disable_enable", "update", "stop", "macro"])
+def test_obsolete_adjustment_answer_cannot_press_a_button(
+    tmp_path, cleanups, invalidate
+):
+    live = LiveTrial()
+    live.adjustments.set(True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    h.controller.apply(adjustable_guard())
+    h.jev.respond(answer(h.wait_request(1), guard=1))
+    second = h.wait_request(2)
+    if invalidate == "disable_enable":
+        live.adjustments.set(False)
+        live.adjustments.set(True)
+    elif invalidate == "update":
+        h.controller.apply(Decision(delegate=DelegateUpdate(tasks=("別の場面",))))
+    elif invalidate == "macro":
+        h.controller.apply(Decision(macros_set={"guard": (tap("A"),)}))
+    else:
+        h.controller.apply(stop_delegation())
+    h.jev.respond(answer(second, v1=1))
+    wait_delegate_rows(h, 2)
+    assert delegate_rows(h)[1]["handling"] == "ignored"
+    assert not h.sender.release_times("X") and not h.sender.pressed_now()
+
+
+def test_adjustment_failure_returns_control_at_existing_error_limit(tmp_path, cleanups):
+    live = LiveTrial()
+    live.adjustments.set(True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live, max_errors=1)
+    h.controller.apply(adjustable_guard())
+    h.jev.respond(answer(h.wait_request(1), guard=1))
+    h.wait_request(2)
+    h.jev.respond(JevError("adjustment unavailable"))
+    wait_delegate_rows(h, 2)
+    assert delegate_rows(h)[1]["handling"] == "returned"
+    assert not h.sender.pressed_now()
+
+
+def test_disabling_allows_fixed_choice_while_old_adjustment_is_blocked(
+    tmp_path, cleanups, monkeypatch
+):
+    live = LiveTrial()
+    live.adjustments.set(True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    original = h.jev.ask
+    requested = threading.Event()
+    release = threading.Event()
+
+    def ask(state, questions, images):
+        if questions[0].name != "adjust_0":
+            return original(state, questions, images)
+        requested.set()
+        assert release.wait(3)
+        return JevAnswers(
+            choices={"adjust_0": {"v0": 0, "v1": 1}}, nouls={}, boxes={}, usage=None
+        )
+
+    monkeypatch.setattr(h.jev, "ask", ask)
+    try:
+        h.controller.apply(adjustable_guard())
+        h.jev.respond(answer(h.wait_request(1), guard=1))
+        assert requested.wait(2)
+        live.adjustments.set(False)
+        h.set_time(0.201)
+        h.jev.respond(answer(h.wait_request(2), guard=1))
+        h.wait_pressed({"B"})
+    finally:
+        release.set()
+    wait_delegate_rows(h, 3)
+    assert delegate_rows(h)[-1]["handling"] == "ignored"
+    assert h.sender.pressed_now() == {"B"}

@@ -7,6 +7,7 @@ Capture の private なメソッドは上書きせず、公開の属性 (lock・
 """
 
 import logging
+import subprocess
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -72,6 +73,39 @@ class SwitchCaptureReader:
         """capture.lock の中で capture.ended を読んで返す。"""
         with self.capture.lock:
             return bool(self.capture.ended)
+
+
+class RestartableCaptureReader:
+    """同じデバイス設定でキャプチャーを開き直す。所有者が restart と close を直列に呼ぶ。"""
+
+    def __init__(self, open_capture: Callable[[], Capture]) -> None:
+        self._open = open_capture
+        self._reader: SwitchCaptureReader | None = None
+        self._lock = threading.Lock()
+        try:
+            self.restart()
+        except (OSError, SystemExit, subprocess.SubprocessError) as error:
+            logger.warning("could not open capture: %s", error)
+
+    def read_latest(self) -> LatestCapture | None:
+        with self._lock:
+            return self._reader.read_latest() if self._reader else None
+
+    def is_ended(self) -> bool:
+        with self._lock:
+            return self._reader is None or self._reader.is_ended()
+
+    def restart(self) -> None:
+        self.close()
+        reader = SwitchCaptureReader(self._open())
+        with self._lock:
+            self._reader = reader
+
+    def close(self) -> None:
+        with self._lock:
+            if self._reader is not None:
+                self._reader.capture.close()
+                self._reader = None
 
 
 class CaptureSource:

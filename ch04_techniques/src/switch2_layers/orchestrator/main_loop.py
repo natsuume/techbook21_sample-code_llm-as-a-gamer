@@ -4,7 +4,7 @@
 開いたままにし、前の判断の操作の列が終わって画面が落ち着き、操作の後に撮ったフレームが届いたら (actions が空なら、
 すぐ) 次の画面と出来事を渡し、各ターンの最後の JSON を、操作の実行と監視 (委任型では委任) の部品
 (OrchestratorController。parse_decision と apply) に渡す。
-セッションの使用量がしきい値を超えたら、引き継ぎを書かせてからセッションを入れ替える。
+セッションの使用量がしきい値を超えたら入れ替える。既定では async_handoff が旧セッションで要約を作る。
 2 つの型の違いは、組み立て (orchestrator_assembly) が渡す部品だけで決まる: 変わらない指示の文
 (OrchestratorMainLoopParts.instructions)、JSON の読み方 (parse_decision)、出来事 (委任型では委任の状況を含む。
 turn_input が委任の節を置く)。委任中に主ループの actions を捨てたときは、controller の main_actions_run が None に
@@ -39,6 +39,7 @@ from switch2_layers.error_text import describe_exception
 from switch2_layers.frames.latest_frames import LatestFrame, newest_frame_t
 from switch2_layers.notes.note_reader import read_note_text
 from switch2_layers.orchestrator.action_settle import wait_for_settled_actions
+from switch2_layers.orchestrator.async_handoff import AsyncHandoffs
 from switch2_layers.orchestrator.claude_main_loop_session import (
     ClaudeMainLoopSessionFactory,
 )
@@ -50,7 +51,22 @@ from switch2_layers.orchestrator.claude_stream_session import (
     SESSION_CLOSE_GRACE_S,
     StreamProcessStarter,
 )
+from switch2_layers.orchestrator.controller_check import (
+    CHECK_PROMPT,
+    read_controller_check,
+)
 from switch2_layers.orchestrator.decision_types import Decision, DecisionError
+from switch2_layers.orchestrator.delegate_adjustment import (
+    INSTRUCTIONS as ADJUSTMENT_INSTRUCTIONS,
+)
+from switch2_layers.orchestrator.delegate_conditions import condition_instructions
+from switch2_layers.orchestrator.live_exhibit import (
+    GENRE_PROMPT,
+    MILESTONE_PROMPT,
+    ExhibitNotes,
+    public_comment,
+)
+from switch2_layers.orchestrator.live_trial import LiveTrial
 from switch2_layers.orchestrator.main_loop_session import (
     AssistantText,
     AutoCompaction,
@@ -69,6 +85,7 @@ from switch2_layers.orchestrator.orchestrator_instructions import (
     handoff_request_text,
     orchestrator_instructions,
 )
+from switch2_layers.orchestrator.response_json import split_response
 from switch2_layers.orchestrator.session_record import (
     SessionEndReason,
     SessionRecordWriter,
@@ -87,6 +104,7 @@ from switch2_layers.orchestrator.skill_copy import (
     copy_switch_skills,
     prepare_skills_dir,
 )
+from switch2_layers.orchestrator.software_close import SoftwareClose
 from switch2_layers.orchestrator.turn_input import (
     FRAMES_GUIDE_TEXT,
     SessionOpening,
@@ -160,7 +178,13 @@ class DecisionApplier(Protocol):
     呼ぶ。
     """
 
-    def apply(self, decision: Decision) -> None:
+    def apply(
+        self,
+        decision: Decision,
+        *,
+        closing_game: bool = False,
+        input_revision: int = 0,
+    ) -> bool:
         """マクロ・監視 (委任型では委任)・操作を当てる。空でない actions を受け付けたら、戻る前に main_actions_run を
         その列のものにする。委任中のため actions を捨てたら、戻る前に main_actions_run を None にする。"""
         ...
@@ -189,12 +213,14 @@ class OrchestratorMainLoopSettings:
     close_grace_s         セッションを終えるときに、セッションの close に渡す秒数 (Claude Code の実装では、標準入力を
                           閉じてから SIGTERM まで・SIGTERM から SIGKILL までに待つ秒数。
                           既定 claude_stream_session.SESSION_CLOSE_GRACE_S)
+    async_handoff         旧セッションの要約をバックグラウンドで受け取る。False は従来の同期交代。
     """
 
     rotate_tokens: int = DEFAULT_ROTATE_TOKENS
     turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S
     max_decision_errors: int = DEFAULT_MAX_DECISION_ERRORS
     close_grace_s: float = SESSION_CLOSE_GRACE_S
+    async_handoff: bool = True
 
 
 @dataclass(frozen=True)
@@ -248,12 +274,18 @@ class OrchestratorMainLoopParts:
     session_factory: MainLoopSessionFactory | None = None
     skills_dir: Path | None = None
     frames_guide_text: str = FRAMES_GUIDE_TEXT
+    live: LiveTrial | None = None
+
+
+def _extract_live_explanation(text: str) -> str:
+    return split_response(text).explanation
 
 
 class _TurnEnd(Enum):
     """1 ターンを待ち終えた理由 (_wait_for_result の結果)。"""
 
     RESULT = "result"  # ターンの結果 (TurnResult) が届いた
+    SWITCH = "switch"
     STOPPED = "stopped"  # 停止の合図が立った
     TIMEOUT = "timeout"  # 入力を送ってから turn_timeout_s 秒たった
     ENDED = "ended"  # セッションの出力が終わった (SessionEnded。子プロセスが終わった)
@@ -300,7 +332,12 @@ class _SentTurn:
     input_text: str
     images: tuple[str, ...]
     events: OrchestratorEvents | None
+    closing_game: bool = False
+    input_revision: int = 0
     last_text: str | None = None
+    comment: str = ""
+    genre: str = ""
+    milestone: str = ""
     result_is_error: bool = False
 
 
@@ -322,6 +359,9 @@ class _OpenSession:
     turn_count: int = 0
     completed_turns: int = 0
     previous_sent_t: float | None = None
+    opening_sent: bool = False
+    adjustments_enabled: bool = False
+    condition_modes: tuple[bool, bool] = (False, False)
 
 
 class OrchestratorMainLoop:
@@ -398,7 +438,9 @@ class OrchestratorMainLoop:
                入力に添える画像は、待ち終えた後に latest_frames を呼び直して選ぶ (待ちを通したフレームも入る)。
                actions が空の Decision と、JSON の誤り (DecisionError) のときは待たない (待ち始めた時刻は、次の入力を
                作った時刻と同じ)。引き継ぎの依頼も次の入力なので、同じく待ってから送る。
-               使用量が rotate_tokens を超えていれば (ちょうどなら超えない)、orchestrator_instructions.
+               使用量が rotate_tokens を超えると、非同期方式では旧セッションを AsyncHandoffs に引き渡して
+               次のセッションを始める。以下の引き継ぎターンの処理は同期方式で使う。
+               同期方式でしきい値を超えていれば、orchestrator_instructions.
                handoff_request_text() のテキストだけの入力 (画像を付けず、take_events も呼ばない。出来事は次の
                セッションの最初の入力に入る) を、引き継ぎの依頼として送る。
                そうでなければ、次の入力を送る (2 と同じ材料で、セッションの開始の節は付けず、TurnContext の
@@ -460,11 +502,25 @@ class OrchestratorMainLoop:
             )
         self.parts = parts
         self.settings = settings
+        self._software_close = SoftwareClose()
+        self._exhibit_notes = ExhibitNotes()
         self._records = SessionRecordWriter(parts.paths)
         self._started = threading.Event()
         self._session_number = 0
         # 開いているセッション (想定外の例外で抜けるときに終えるため)
         self._open: _OpenSession | None = None
+        self._handoffs = (
+            AsyncHandoffs(
+                parts.paths.notes_dir,
+                parts.clock.now,
+                settings.turn_timeout_s,
+                settings.close_grace_s,
+                self._records,
+                self._write_session_end,
+            )
+            if settings.async_handoff
+            else None
+        )
         # JSON の誤りが続いた回数と、前のターンの JSON の誤り
         self._decision_errors = 0
         self._previous_error: DecisionError | None = None
@@ -503,13 +559,18 @@ class OrchestratorMainLoop:
                 except Exception:
                     logger.warning("failed to close the claude session", exc_info=True)
             self.parts.on_stop(main_loop_failure_reason(describe_exception(error)))
+        finally:
+            if self._handoffs is not None:
+                self._handoffs.close()
+            if self.parts.live:
+                self.parts.live.finish_main_turn()
 
     def _run_session(self, stop: threading.Event) -> bool:
         """セッションを 1 つ始めて、終わるまで動かす。主ループを続けるなら True、戻るなら False を返す。"""
         session = self._start_session()
         if session is None:
             return self._count_session_failure()
-        turn = self._send_turn(session, first=True, stop=stop)
+        turn = self._send_turn(session, stop=stop)
         while True:
             if turn is _SendFailure.STOPPED:
                 # 書き終わる前に停止の合図が立った: 書き込みを待たずに終える
@@ -518,11 +579,33 @@ class OrchestratorMainLoop:
             if turn is _SendFailure.NOT_SENT:
                 # 入力を送れなかった: 子プロセスが終わったものとして終える
                 return self._end_unfinished_session(session, SessionEndReason.EXIT)
-            end = self._wait_for_result(session, turn, stop)
+            live = self.parts.live
+            if live is not None:
+                live.update(
+                    main_thinking=True, turn=f"{session.number} / {turn.number}"
+                )
+            try:
+                end = self._wait_for_result(session, turn, stop)
+            finally:
+                if live is not None:
+                    live.update(main_thinking=False)
+            if end is _TurnEnd.SWITCH:
+                self._write_turn(session, turn, None, None, TurnOutcome.STOPPED)
+                self._end_session(session, SessionEndReason.ROTATE)
+                self._decision_errors = 0
+                self._previous_error = None
+                return True
             if end is _TurnEnd.STOPPED:
                 self._write_turn(session, turn, None, None, TurnOutcome.STOPPED)
                 self._end_session(session, SessionEndReason.CLOSE)
                 return False
+            if live and turn.input_revision != live.snapshot().input_revision:
+                self._write_turn(session, turn, None, None, TurnOutcome.STOPPED)
+                if end is not _TurnEnd.RESULT:
+                    self._end_session(session, SessionEndReason.ROTATE)
+                    return True
+                turn = self._send_turn(session, stop)
+                continue
             if end is not _TurnEnd.RESULT:
                 return self._finish_cut_turn(session, turn, end)
             self._skipped_skills = copy_game_skills(
@@ -555,12 +638,28 @@ class OrchestratorMainLoop:
                 if stop.is_set():
                     self._end_session(session, SessionEndReason.CLOSE)
                     return False
-            if session.usage_tokens > self.settings.rotate_tokens:
+            if live:
+                live.finish_main_turn()
+            if session.usage_tokens > self.settings.rotate_tokens and not (
+                live and live.close_game_requested.is_set()
+            ):
+                if self._handoffs is not None:
+                    if self._handoffs.start(
+                        session.number,
+                        session.stream,
+                        session.turn_count,
+                        session.completed_turns,
+                        session.usage_tokens,
+                        stop,
+                    ):
+                        self._open = None
+                    else:
+                        self._end_session(session, SessionEndReason.ROTATE)
+                    return True
                 turn = self._send_handoff_request(session, stop, t_wait_start)
             else:
                 turn = self._send_turn(
                     session,
-                    first=False,
                     stop=stop,
                     t_wait_start=t_wait_start,
                     previous_actions=previous_actions,
@@ -597,6 +696,8 @@ class OrchestratorMainLoop:
             session_start_row(parts.clock.now(), number, paths.relative(stream_path))
         )
         parts.run_log.write(EVENT_ORCHESTRATOR_SESSION_START, session=number)
+        if parts.live is not None:
+            parts.live.update(session_number=number)
         return session
 
     def _skills_dir(self) -> Path:
@@ -644,21 +745,36 @@ class OrchestratorMainLoop:
         """frames/latest/ の最新のフレームの時刻 (newest_frame_t(latest_frames()))。フレームが無ければ None。"""
         return newest_frame_t(self.parts.latest_frames())
 
+    def _wait_for_input(self, stop: threading.Event) -> int | None:
+        live = self.parts.live
+        if live is None:
+            return 0
+        while not stop.is_set():
+            state = live.snapshot()
+            if not state.controls_paused and (
+                state.capture_since is None or self.parts.latest_frames()
+            ):
+                return state.input_revision
+            stop.wait(READ_POLL_S)
+        return None
+
     def _send_turn(
         self,
         session: _OpenSession,
-        first: bool,
         stop: threading.Event,
         t_wait_start: float | None = None,
         previous_actions: MainActionsRun | None = None,
     ) -> _SentTurn | _SendFailure:
         """ふつうのターンの入力を作って送り、送ったターンを返す。送れなければ出来事を繰り越して _SendFailure を返す。
 
-        first なら、セッションの開始の節を付ける (セッションの流れの 2)。画像は first に関わらず
+        ゲーム操作の最初の入力にセッションの開始の節を付ける。展示の通常開始では、その前に USB 1P 確認を行う。画像は毎回
         select_turn_frames(latest_frames()) (最新の 5 枚)。t_wait_start は前のターンの操作の列を待ち始めた時刻
         (待たなかったら None で、入力を作った時刻にする)。previous_actions は待った列の時刻 (TurnContext に渡す)。
         """
         parts = self.parts
+        input_revision = self._wait_for_input(stop)
+        if input_revision is None:
+            return _SendFailure.STOPPED
         paths = parts.paths
         events = carry_over_events(self._carried_events, parts.controller.take_events())
         self._carried_events = None
@@ -674,14 +790,54 @@ class OrchestratorMainLoop:
                 frames_guide=parts.frames_guide_text,
             )
         )
-        if first:
+        live = parts.live
+        fresh_handoff = self._handoffs.collect() if self._handoffs is not None else ""
+        state = live.snapshot() if live is not None else None
+        closing_game = live is not None and live.close_game_requested.is_set()
+        if live is not None and closing_game:
+            text += self._software_close.prompt(live.game_name)
+        elif state is not None and state.controller_check_pending:
+            text += "\n" + CHECK_PROMPT + "\n"
+        elif not session.opening_sent:
             opening = SessionOpening(
                 initial_instruction=parts.initial_instruction,
                 note_files=list_note_files(paths.notes_dir),
-                handoff_text=read_note_text(paths.notes_dir, HANDOFF_NOTE),
+                handoff_text=fresh_handoff
+                or read_note_text(paths.notes_dir, HANDOFF_NOTE),
             )
             text = f"{build_session_opening_text(opening)}\n{text}"
+            if self._handoffs is not None:
+                text += self._handoffs.opening_context()
+            if state is not None and state.skip_controller_check:
+                text += "\nゲーム切り替え後の試行です。コントローラーの再確認は省略し、現在の画面から初期指示を進めてください。\n"
+            elif live is not None:
+                text += "\nこの試行の USB 1P 確認は完了しました。HOME の下段が選択中なら上段に戻り、初期指示を進めてください。\n"
+            session.opening_sent = True
+        elif fresh_handoff:
+            text += (
+                f"\n## 前の担当から届いたメモ（現在の画面を優先）\n{fresh_handoff}\n"
+            )
+        if live is not None and state is not None:
+            if not closing_game and not state.controller_check_pending:
+                if not state.genre:
+                    text += "\n" + GENRE_PROMPT + "\n"
+                text += "\n" + MILESTONE_PROMPT + "\n"
+                enabled = live.adjustments.enabled
+                if enabled != session.adjustments_enabled:
+                    text += (
+                        ADJUSTMENT_INSTRUCTIONS
+                        if enabled
+                        else "\nJev の入力調整はオフです。固定マクロでプレイしてください。\n"
+                    )
+                    session.adjustments_enabled = enabled
+                modes = (live.conditions_enabled, live.execution_conditions_enabled)
+                if modes != session.condition_modes:
+                    session.condition_modes = modes
+                    text += condition_instructions(*modes)
+            text += "\nライブ表示用に、最後の JSON の前に、画面で確認した状況と次に行うことを一文で説明してください。\n"
         images = select_turn_frames(parts.latest_frames())
+        if closing_game:
+            images = images[-1:]
         turn = _SentTurn(
             number=session.turn_count + 1,
             kind=TurnKind.TURN,
@@ -690,6 +846,8 @@ class OrchestratorMainLoop:
             input_text=text,
             images=tuple(image.file for image in images),
             events=events,
+            closing_game=closing_game,
+            input_revision=input_revision,
         )
         failure = self._send_input(session, turn, text, images, stop)
         if failure is not None:
@@ -707,11 +865,15 @@ class OrchestratorMainLoop:
 
         t_wait_start は前のターンの操作の列を待ち始めた時刻 (待たなかったら None で、入力を作った時刻にする)。
         """
+        input_revision = self._wait_for_input(stop)
+        if input_revision is None:
+            return _SendFailure.STOPPED
         now = self.parts.clock.now()
         text = handoff_request_text()
         turn = _SentTurn(
             number=session.turn_count + 1,
             kind=TurnKind.HANDOFF,
+            input_revision=input_revision,
             t_wait_start=now if t_wait_start is None else t_wait_start,
             t_sent=now,
             input_text=text,
@@ -741,6 +903,10 @@ class OrchestratorMainLoop:
         while True:
             written = pending.wait(READ_POLL_S)
             if written is True:
+                if self.parts.live is not None:
+                    self.parts.live.update(
+                        main_images=tuple((image.t, image.jpeg) for image in images)
+                    )
                 session.turn_count = turn.number
                 session.previous_sent_t = turn.t_sent
                 return None
@@ -763,6 +929,9 @@ class OrchestratorMainLoop:
         while True:
             if stop.is_set():
                 return _TurnEnd.STOPPED
+            live = self.parts.live
+            if live and live.close_game_requested.is_set() and not turn.closing_game:
+                return _TurnEnd.SWITCH
             if clock.now() - turn.t_sent >= self.settings.turn_timeout_s:
                 return _TurnEnd.TIMEOUT
             event = session.stream.read(READ_POLL_S)
@@ -772,6 +941,17 @@ class OrchestratorMainLoop:
                 return _TurnEnd.ENDED
             if isinstance(event, AssistantText):
                 turn.last_text = event.text
+                if self.parts.live is not None:
+                    comment, genre, milestone = public_comment(
+                        _extract_live_explanation(event.text)
+                    )
+                    turn.genre = genre or turn.genre
+                    turn.milestone = milestone or turn.milestone
+                    if comment:
+                        turn.comment = comment
+                        self.parts.live.update(
+                            message=f"セッション {session.number:02d} · ターン {turn.number}\n{comment}"
+                        )
             elif isinstance(event, ContextUsage):
                 session.usage_tokens = event.tokens
             elif isinstance(event, AutoCompaction):
@@ -790,10 +970,60 @@ class OrchestratorMainLoop:
         _AppliedResult.ACTIONS、空の actions の Decision か JSON の誤りなら _AppliedResult.NO_ACTIONS を返す。
         """
         parts = self.parts
-        decision = parts.parse_decision(turn.last_text or "")
+        live = parts.live
+        confirmed = False
+        if live and live.close_game_requested.is_set() and not turn.closing_game:
+            self._write_turn(session, turn, None, None, TurnOutcome.STOPPED)
+            return _AppliedResult.NO_ACTIONS
+        if live is not None and turn.closing_game:
+            decision, closed = self._software_close.read(
+                turn.last_text or "", has_image=bool(turn.images)
+            )
+            if closed:
+                if not live.confirm_software_closed(turn.input_revision):
+                    self._write_turn(session, turn, None, None, TurnOutcome.STOPPED)
+                    return _AppliedResult.NO_ACTIONS
+                self._write_turn(
+                    session, turn, parts.clock.now(), None, TurnOutcome.APPLIED
+                )
+                return _AppliedResult.STOPPED
+        elif live is not None and live.snapshot().controller_check_pending:
+            decision, confirmed = read_controller_check(
+                turn.last_text or "", has_image=bool(turn.images)
+            )
+        else:
+            decision = parts.parse_decision(turn.last_text or "")
         t_result = parts.clock.now()
         if isinstance(decision, Decision):
-            parts.controller.apply(decision)
+            if live is not None:
+                live.begin_main_turn(session.number, turn.number, turn.comment)
+                if not parts.controller.apply(
+                    decision,
+                    closing_game=turn.closing_game,
+                    input_revision=turn.input_revision,
+                ):
+                    self._write_turn(session, turn, None, None, TurnOutcome.STOPPED)
+                    return _AppliedResult.NO_ACTIONS
+                if (
+                    not live.snapshot().controller_check_pending
+                    and not turn.closing_game
+                ):
+                    if turn.genre and not live.snapshot().genre:
+                        live.update(genre=turn.genre)
+                    if turn.milestone:
+                        live.record_milestone(t_result, turn.milestone)
+            else:
+                parts.controller.apply(decision)
+            if self._handoffs is not None:
+                self._handoffs.remember(
+                    session.number,
+                    turn.number,
+                    t_result,
+                    turn.comment,
+                    turn.last_text or "",
+                )
+            if live is not None and confirmed:
+                live.update(usb_1p_confirmed=True)
             self._decision_errors = 0
             self._previous_error = None
             self._write_turn(session, turn, t_result, None, TurnOutcome.APPLIED)
@@ -812,7 +1042,12 @@ class OrchestratorMainLoop:
             session, turn, t_result, decision.messages, TurnOutcome.INVALID
         )
         if self._decision_errors >= self.settings.max_decision_errors:
-            parts.on_stop(decision_failure_reason(self._decision_errors))
+            reason = (
+                f"ソフトの終了を確認できませんでした。{decision.messages[0]}"
+                if turn.closing_game
+                else decision_failure_reason(self._decision_errors)
+            )
+            parts.on_stop(reason)
             return _AppliedResult.STOPPED
         return _AppliedResult.NO_ACTIONS
 
@@ -921,6 +1156,10 @@ class OrchestratorMainLoop:
         outcome: TurnOutcome,
     ) -> None:
         """turns.jsonl に、turn の行を書く。"""
+        if self.parts.live is not None:
+            note = self._exhibit_notes.read(self.parts.paths.notes_dir)
+            if self.parts.live.snapshot().exhibit_note != note:
+                self.parts.live.update(exhibit_note=note)
         self._records.write_turn(
             TurnRecord(
                 session=session.number,

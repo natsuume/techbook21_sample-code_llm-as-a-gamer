@@ -285,9 +285,10 @@ def test_old_or_missing_progress_is_written_as_no_value():
 
 def test_previous_error_is_listed():
     error = DecisionError(messages=("unknown key 'action'", "actions[0].type: 'jump'"))
-    assert describe_decision_error(error) == (
+    assert describe_decision_error(error).startswith(
         "- unknown key 'action'\n- actions[0].type: 'jump'"
     )
+    assert "指摘された箇所を直した判断全体" in describe_decision_error(error)
     assert describe_decision_error(None) == NONE_TEXT
 
 
@@ -636,6 +637,7 @@ def test_delegate_status_while_delegating_has_the_values_the_last_pick_and_the_c
         'タスク: ["最重要: HP を 0 にせずに敵をすべて倒す", "敵の攻撃は、可能なら避ける"]',
         '注意事項: ["衝撃波は横一列に進む"]',
         '行動: [{"name": "attack", "description": "前の敵を攻撃する"}]',
+        f"待機条件 (none_description): {DELEGATION_VALUES.none_description}",
         "Jev が直近に選んだ行動: attack (t=13.250)",
         "Jev が「操作を返す」を続けて選んだ回数: 1",
     ]

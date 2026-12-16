@@ -112,6 +112,7 @@ from switch2_layers.deep.fake_deep import FakeDeepRunner
 from switch2_layers.file_io import format_json_line
 from switch2_layers.hardware.capture_source import (
     LatestFrameReader,
+    RestartableCaptureReader,
     SwitchCaptureReader,
 )
 from switch2_layers.middle.fake_middle import FakeMiddleAnalyzer
@@ -124,6 +125,7 @@ from switch2_layers.middle.system_screen_middle import (
     LunaSystemScreenMiddle,
     SystemScreenMiddle,
 )
+from switch2_layers.orchestrator.claude_session_command import ORCHESTRATOR_MODEL
 from switch2_layers.orchestrator.delegate_loop import (
     DELEGATE_IMAGE_WIDTH_MAX,
     DELEGATE_IMAGE_WIDTH_MIN,
@@ -132,6 +134,7 @@ from switch2_layers.orchestrator.initial_instruction import (
     InitialInstructionError,
     load_initial_instruction,
 )
+from switch2_layers.orchestrator.live_trial import LiveTrial
 from switch2_layers.safety.safety_assembly import build_safety_assembly
 from switch2_layers.safety.safety_types import SafetyChecker
 from switch2_layers.settings import (
@@ -675,6 +678,12 @@ def add_orchestrator_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     group.add_argument(
+        "--async-handoff",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="セッション交代時の引き継ぎをバックグラウンドで作成する（既定オン）",
+    )
+    group.add_argument(
         "--rotate-tokens",
         type=int,
         default=DEFAULT_ROTATE_TOKENS,
@@ -730,7 +739,27 @@ def add_delegate_arguments(parser: argparse.ArgumentParser) -> None:
     """
     group = parser.add_argument_group(
         "委任型 (--mode delegate) の引数",
-        "--mode advisor と --mode orchestrator では使わない (指定しても動きは変わらない)",
+        "--mode advisor と --mode orchestrator では使わない (--live-view 以外は指定しても動きは変わらない)",
+    )
+    group.add_argument(
+        "--live-view",
+        action="store_true",
+        help="委任型の試行をローカルWeb画面から開始・終了する (--mode delegate 専用)",
+    )
+    group.add_argument(
+        "--delegate-conditions",
+        action="store_true",
+        help="Jev の条件付き候補を有効にする",
+    )
+    group.add_argument(
+        "--delegate-execution-conditions",
+        action="store_true",
+        help="Jev の実行条件による繰り上げを有効にする",
+    )
+    group.add_argument(
+        "--delegate-adjustments",
+        action="store_true",
+        help="実験的な Jev の入力調整を有効にする",
     )
     group.add_argument(
         "--delegate-image-width",
@@ -912,12 +941,16 @@ def run_settings_from_args(args: argparse.Namespace) -> RunSettings:
         mode=RunMode(args.mode),
         orchestrator_effort=args.orchestrator_effort,
         rotate_tokens=args.rotate_tokens,
+        async_handoff=args.async_handoff,
         turn_timeout_s=args.turn_timeout,
         max_decision_errors=args.max_decision_errors,
         monitor_threshold=args.monitor_threshold,
         max_monitor_errors=args.max_monitor_errors,
         delegate_image_width=args.delegate_image_width,
         max_delegate_errors=args.max_delegate_errors,
+        delegate_adjustments=args.delegate_adjustments,
+        delegate_conditions=args.delegate_conditions,
+        delegate_execution_conditions=args.delegate_execution_conditions,
         agent=AgentKind(args.agent),
         codex_model=args.codex_model,
     )
@@ -1056,6 +1089,9 @@ def run_command(args: argparse.Namespace) -> int:
     if errors:
         _print_errors(errors)
         return EXIT_USAGE
+    if args.live_view and settings.mode is not RunMode.DELEGATE:
+        _print_errors(["--live-view requires --mode delegate"])
+        return EXIT_USAGE
     if settings.mode is RunMode.ORCHESTRATOR:
         return _run_orchestrator_command(settings, args)
     if settings.mode is RunMode.DELEGATE:
@@ -1165,8 +1201,36 @@ def _run_delegate_command(settings: RunSettings, args: argparse.Namespace) -> in
     if key_errors:
         _print_errors(key_errors)
         return EXIT_USAGE
+    if args.live_view:
+        from switch2_layers.orchestrator.live_web import open_live_monitor
+
+        harness, model = {
+            AgentKind.CLAUDE: ("Claude Code", ORCHESTRATOR_MODEL),
+            AgentKind.CODEX: ("Codex", settings.codex_model),
+        }[settings.agent]
+        return open_live_monitor(
+            instruction,
+            functools.partial(_play_delegate, settings),
+            count_game_overs=settings.safety is SafetyKind.JEV,
+            agent_label=f"{harness} · {model} · effort {settings.orchestrator_effort}",
+            **({"adjustments_enabled": True} if settings.delegate_adjustments else {}),
+            **({"conditions_enabled": True} if settings.delegate_conditions else {}),
+            **(
+                {"execution_conditions_enabled": True}
+                if settings.delegate_execution_conditions
+                else {}
+            ),
+        )
+    return _play_delegate(settings, instruction)
+
+
+def _play_delegate(
+    settings: RunSettings, instruction: str | None, live: LiveTrial | None = None
+) -> int:
     safety = build_safety_assembly(
-        settings.safety, _typesafe_api_key(settings.safety is SafetyKind.JEV)
+        settings.safety,
+        _typesafe_api_key(settings.safety is SafetyKind.JEV),
+        on_game_over=live.observe_game_over if live else None,
     )
     try:
         jev = create_monitor_client(os.environ)
@@ -1180,7 +1244,9 @@ def _run_delegate_command(settings: RunSettings, args: argparse.Namespace) -> in
                     safety=safety.checker,
                     monitor=jev,
                     initial_instruction=instruction,
+                    live=live,
                 ),
+                live=live,
             )
         finally:
             jev.close()
@@ -1226,6 +1292,7 @@ def _run_with_hardware(
     build_parts: Callable[
         [LatestFrameReader, BridgeSupervisor], LayersParts | OrchestratorLayersParts
     ],
+    live: LiveTrial | None = None,
 ) -> int:
     """ブリッジとキャプチャーを作って LayersApp を動かし、閉じる (advisor と Orchestrator 型で共有)。終了コードを返す。
 
@@ -1244,22 +1311,42 @@ def _run_with_hardware(
             reset_radio=reset_bluetooth_radio,
         )
     except BridgeStartError as error:
+        if live is not None:
+            live.update(reason=str(error))
         print(str(error), file=sys.stderr)
         return 1
-    capture: Capture | None = None
+    capture: Capture | RestartableCaptureReader | None = None
     try:
-        capture = Capture(
+        if live is not None and live.stop_requested.is_set():
+            live.update(reason=REASON_INTERRUPTED)
+            return 0
+        open_capture = functools.partial(
+            Capture,
             CAPTURE_FFMPEG_FPS,
             CAPTURE_PROCESS_FPS,
             new_session=True,
             device_fps=settings.device_fps,
+            **({"on_preview": live.preview} if live is not None else {}),
         )
-        parts = build_parts(SwitchCaptureReader(capture), supervisor)
+        if live is None:
+            capture = open_capture()
+            reader = SwitchCaptureReader(capture)
+        else:
+            capture = RestartableCaptureReader(open_capture)
+            reader = capture
+        parts = build_parts(reader, supervisor)
+        if live is not None and live.stop_requested.is_set():
+            live.update(reason=REASON_INTERRUPTED)
+            return 0
         reason = LayersApp(settings, parts).run()
+        if live is not None:
+            live.update(reason=reason)
     finally:
-        if capture is not None:
-            capture.close()
-        supervisor.close()
+        try:
+            if capture is not None:
+                capture.close()
+        finally:
+            supervisor.close()
     print(f"stopped: {reason}", file=sys.stderr)
     return 0 if reason == REASON_INTERRUPTED else 1
 

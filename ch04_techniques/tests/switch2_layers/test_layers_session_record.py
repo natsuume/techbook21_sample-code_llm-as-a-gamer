@@ -57,7 +57,7 @@ def test_multiline_json_block_is_kept_as_written():
 
 def test_no_json_block_gives_none():
     assert last_json_block("JSON を書き忘れた") is None
-    assert last_json_block("```\n{}\n```") is None
+    assert last_json_block("```\n{}\n```") == "{}"
     assert last_json_block(None) is None
 
 
@@ -76,11 +76,11 @@ def test_fence_with_a_language_name_does_not_close_the_block():
     assert last_json_block(text) == '{"note": "x"}\n```text\n{"actions": []}'
 
 
-def test_block_left_open_at_the_end_is_not_used():
+def test_truncated_final_candidate_is_recorded_for_diagnosis():
     text = (
         '```json\n{"actions": []}\n```\n補足\n```json\n{"actions": [{"type": "press"\n'
     )
-    assert last_json_block(text) == '{"actions": []}'
+    assert last_json_block(text) == '{"actions": [{"type": "press"'
 
 
 def test_fences_with_surrounding_spaces_and_windows_line_endings():

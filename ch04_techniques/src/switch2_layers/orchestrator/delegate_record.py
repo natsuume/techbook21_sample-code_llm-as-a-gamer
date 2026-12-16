@@ -8,9 +8,10 @@
     frame_ts        送った画像の元のフレームの時刻の配列 (古い順)
     probabilities   選択肢ごとの確率 (その要求で送った選択肢の順。delegate_loop.DelegateRequestResult.option_names)。
                     失敗した要求では null
-    chosen          選んだ選択肢の名前 (delegate_questions.choose_option(確率, その要求で送った選択肢の名前)。
-                    応答を使わなかった要求でも、確率があれば書く)。失敗した要求では null
-    handling        そのとき行った処理 (delegate_loop.DelegateHandling の値: started・continued・returned・ignored)
+    chosen          実行条件の適用後に選んだ候補。無視した応答にも記録し、失敗した要求では null
+    conditions      スコアと確定値、提示候補。実行条件が有効なら適用前の選択 preferred と実行可能な候補も含む
+    handling        そのとき行った処理 (started・continued・returned・ignored・adjusting)
+    adjustment      2段目の行にだけ含む。選択要求の時刻、選んだ候補のラベル、組み立てた press
     usage           Jev の応答の usage (受け取った値のまま)。無いか、失敗した要求では null
     error           失敗の説明 (error_text.describe_exception)。答えがあれば null
 """
@@ -35,6 +36,8 @@ class DelegateRecord:
     handling: DelegateHandling
     usage: object | None
     error: str | None
+    adjustment: dict[str, object] | None = None
+    conditions: dict[str, object] | None = None
 
 
 def delegate_row(record: DelegateRecord) -> dict[str, object]:
@@ -53,6 +56,8 @@ def delegate_row(record: DelegateRecord) -> dict[str, object]:
         "handling": record.handling,
         "usage": record.usage,
         "error": record.error,
+        **({"adjustment": record.adjustment} if record.adjustment is not None else {}),
+        **({"conditions": record.conditions} if record.conditions is not None else {}),
     }
 
 

@@ -206,24 +206,60 @@ def test_block_with_trailing_spaces_and_crlf_newlines_is_read():
     [
         "",
         "JSON は書かない。",
-        '{"actions": []}',
-        '```\n{"actions": []}\n```\n',
         '```python\n{"actions": []}\n```\n',
-        '```json\n{"actions": []}\n',
         '前置き ```json\n{"actions": []}\n```\n',
     ],
     ids=[
         "empty",
         "no_block",
-        "bare_json",
-        "block_without_language",
         "other_language",
-        "unclosed_block",
         "fence_not_at_line_start",
     ],
 )
 def test_text_without_a_json_block_is_an_error(text):
     messages_of(parse_decision(text))
+
+
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        "BODY",
+        "```\nBODY\n```",
+        "確認した。\n  ```JSON \nBODY\n  ```",
+        "```json\nBODY",
+    ],
+)
+def test_format_repairs_produce_the_same_validated_decision(envelope):
+    body = '{"actions":{"type":"press","buttons":"A",},}'
+    assert parse_decision(envelope.replace("BODY", body)) == parse_actions(
+        press(buttons=["A"])
+    )
+
+
+def test_trailing_commas_are_only_removed_after_values_outside_strings():
+    name = '待つ,] "続く,}"'
+    body = json.dumps({"macros": {name: [{"type": "wait", "seconds": 1}]}})
+    assert name in assert_decision(parse_decision(body[:-1] + ",}")).macros_set
+    for invalid in (
+        "{,}",
+        '{"actions":[,]}',
+        '{"actions":[{},,]}',
+        '{"actions":[], "actions":[],}',
+    ):
+        messages_of(parse_decision(invalid))
+
+
+def test_incomplete_final_bare_object_does_not_execute_previous_decision():
+    text = json_block('{"actions": [{"type": "press", "buttons": ["A"]}]}')
+    messages_of(parse_decision(text + '\n直した案\n{"actions": ['))
+
+
+@pytest.mark.parametrize("suffix", [" vol", "】【”】【"])
+def test_only_a_final_fence_with_isolated_noise_is_repaired(suffix):
+    text = '決定\n```json\n{"actions":[{"type":"press","buttons":["A"]}]}\n```' + suffix
+    assert parse_decision(text) == parse_actions(press(buttons=["A"]))
+    messages_of(parse_decision(text + "\n次のユーザー入力"))
+    messages_of(parse_decision(text + ' {"actions":[]}'))
 
 
 @pytest.mark.parametrize(
@@ -282,7 +318,7 @@ def test_unknown_top_level_key_is_an_error():
     "value, path",
     [
         ({"actions": None}, "actions"),
-        ({"actions": {"type": "press"}}, "actions"),
+        ({"actions": {"type": "press"}}, "actions[0]"),
         ({"macros": None}, "macros"),
         ({"macros": []}, "macros"),
         ({"monitor": "stop"}, "monitor"),
@@ -337,8 +373,8 @@ def test_button_that_is_not_a_string_is_an_error():
     assert_error_at(parse_actions(press(buttons=[1])), "actions[0].buttons[0]")
 
 
-def test_buttons_that_are_not_an_array_is_an_error():
-    assert_error_at(parse_actions(press(buttons="A")), "actions[0].buttons")
+def test_compound_button_string_is_not_guessed():
+    assert_error_at(parse_actions(press(buttons="A+B")), "actions[0].buttons[0]")
 
 
 def test_home_is_not_an_error_even_if_it_cannot_be_pressed():
@@ -780,7 +816,7 @@ def test_deleting_an_unknown_macro_is_valid():
     "macros, path",
     [
         ({"set": []}, "macros.set"),
-        ({"set": {"next": {"type": "press"}}}, "macros.set.next"),
+        ({"set": {"next": {"type": "press"}}}, "macros.set.next[0]"),
         ({"delete": "next"}, "macros.delete"),
         ({"delete": [1]}, "macros.delete[0]"),
         ({"replace": {}}, "macros.replace"),
@@ -1099,6 +1135,32 @@ def test_delegate_monitor_is_an_unknown_key_in_delegate_mode():
     assert_error_at(parse_delegate(create_monitor([case()])), "monitor")
 
 
+def test_delegate_macro_table_without_set_uses_the_same_validation():
+    value = delegate_with("update", choices=[choice("flank")])
+    macros = {"flank": [press(buttons=["B"])]}
+    decision = assert_decision(parse_delegate({**value, "macros": macros}))
+    assert decision == parse_delegate({**value, "macros": {"set": macros}})
+    assert_error_at(
+        parse_delegate({**value, "macros": {"flank": [press(buttons=["HOME"])]}}),
+        "delegate.choices[0].name",
+    )
+    assert_error_at(
+        parse_delegate({"macros": {**macros, "delete": []}}), "macros.flank"
+    )
+
+
+@pytest.mark.parametrize("parse", [parse_value, parse_delegate])
+def test_single_action_in_macro_table_validates_before_use(parse):
+    value = {"macros": {"jump": press(buttons="A")}, "actions": macro("jump")}
+    canonical = {
+        "macros": {"set": {"jump": [press(buttons=["A"])]}},
+        "actions": [macro("jump")],
+    }
+    assert assert_decision(parse(value)) == parse(canonical)
+    value["macros"]["jump"] = press(buttons="MISSING")
+    assert_error_at(parse(value), "macros.set.jump[0].buttons[0]")
+
+
 def test_delegate_start_is_read_into_the_types():
     value = delegate_with(
         "start",
@@ -1185,6 +1247,36 @@ def test_delegate_start_without_a_key_and_no_previous_delegation_is_an_error(key
     assert_error_at(parse_delegate(value), f"delegate.{key}")
 
 
+def test_delegate_wait_condition_is_inherited_on_restart_and_can_be_updated_alone():
+    condition = "敵が空中にいる間は着地を待つ。"
+    first = assert_decision(
+        parse_delegate(delegate_with("start", none_description=condition))
+    )
+    assert first.delegate.none_description == condition
+    restarted = assert_decision(
+        parse_delegate(
+            {"delegate": {"action": "start"}}, delegate_context(previous=first.delegate)
+        )
+    )
+    assert restarted.delegate == first.delegate
+    changed = "攻撃演出が終わるのを待つ。"
+    update = assert_decision(
+        parse_delegate(
+            delegate_with("update", none_description=changed),
+            delegate_context(active=True, previous=first.delegate),
+        )
+    )
+    assert update.delegate == DelegateUpdate(none_description=changed)
+
+
+@pytest.mark.parametrize("invalid", [None, "", "   ", 1])
+def test_delegate_rejects_invalid_wait_condition(invalid):
+    assert_error_at(
+        parse_delegate(delegate_with("start", none_description=invalid)),
+        "delegate.none_description",
+    )
+
+
 def test_delegate_update_keeps_the_omitted_keys():
     context = delegate_context(active=True, previous=PREVIOUS_DELEGATION)
     value = delegate_with("update", tasks=["敵をすべて倒す", "前に出すぎない"])
@@ -1198,6 +1290,51 @@ def test_delegate_stop_is_read_while_delegating():
     context = delegate_context(active=True, previous=PREVIOUS_DELEGATION)
     decision = assert_decision(parse_delegate(delegate_with("stop"), context))
     assert decision.delegate == DelegateStop()
+
+
+@pytest.mark.parametrize("field", ["when", "execute_when"])
+def test_condition_references_are_checked_after_merging_updates(field):
+    spec = {"ready": {"question": "アイコンが点灯しているか", "false_streak": 2}}
+    conditional = {**choice(), field: {"ready": False}}
+    start = assert_decision(
+        parse_delegate(delegate_with("start", conditions=spec, choices=[conditional]))
+    ).delegate
+    assert start.choices[0].as_json() == conditional
+    invalid = {**choice(), field: {"ready": 1}}
+    assert_error_at(
+        parse_delegate(delegate_with("start", conditions=spec, choices=[invalid])),
+        f"delegate.choices[0].{field}",
+    )
+    assert start.conditions["ready"].false_streak == 2
+    active = delegate_context(active=True, previous=start)
+    assert_error_at(
+        parse_delegate(delegate_with("update", conditions={}), active),
+        "delegate.choices",
+    )
+    cleared = parse_delegate(
+        delegate_with("update", conditions={}, choices=[choice()]), active
+    )
+    assert assert_decision(cleared).delegate.conditions == {}
+    reused = parse_delegate(
+        {"delegate": {"action": "start"}}, delegate_context(previous=start)
+    )
+    assert assert_decision(reused).delegate == start
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        {"x": {}},
+        {"x": {"question": "?", "true_streak": True}},
+        {"x": {"question": "?", "false_streak": 0}},
+    ],
+)
+def test_bad_condition_definitions_are_rejected(invalid):
+    assert_error_at(
+        parse_delegate(delegate_with("start", conditions=invalid)),
+        "delegate.conditions",
+    )
 
 
 @pytest.mark.parametrize(
@@ -1315,3 +1452,93 @@ def test_delegate_error_changes_nothing_of_the_actions_and_macros():
         **delegate_with("start", tasks=[]),
     }
     assert isinstance(parse_delegate(value), DecisionError)
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [
+        [[{"label": "短く", "seconds": 0.13}]],
+        [
+            [{"label": "禁止", "buttons": ["HOME"]}],
+            [{"label": "短く", "seconds": 0.1}, {"label": "長く", "seconds": 0.2}],
+        ],
+        [[{"label": "a", "buttons": ["HOME"]}, {"label": "b", "buttons": ["B"]}]],
+        [[{"label": "a", "seconds": -1}, {"label": "b", "seconds": 1}]],
+        [[{"label": "a", "seconds": 0.2}, {"label": "b", "buttons": ["A"]}]],
+        [[{"label": "a", "seconds": 0.2}, {"label": "b", "seconds": 1}]] * 2,
+        [
+            [
+                {"label": "a", "buttons": ["UP", "LEFT"]},
+                {"label": "b", "buttons": ["UP"]},
+            ]
+        ],
+    ],
+)
+def test_invalid_adjustment_rejects_delegate_decision(groups):
+    result = parse_delegate(
+        delegate_with("start", choices=[{**choice(), "adjust": {"groups": groups}}])
+    )
+    assert_error_at(result, "delegate.choices[0].adjust")
+
+
+def test_adjustment_asks_only_about_variable_groups_and_applies_the_fixed_value():
+    groups = [
+        [{"label": "短く向き直る", "seconds": 0.13}],
+        [{"label": "吸い込む", "buttons": ["B"]}, {"label": "跳ぶ", "buttons": ["A"]}],
+    ]
+    decision = assert_decision(
+        parse_delegate(
+            delegate_with("start", choices=[{**choice(), "adjust": {"groups": groups}}])
+        )
+    )
+    spec = decision.delegate.choices[0].adjust
+    assert [question.name for question in spec.questions()] == ["adjust_1"]
+    base = spec.target(DELEGATE_MACROS["attack"])
+    press, labels = spec.resolve(base, {"adjust_1": {"v0": 0.1, "v1": 0.9}})
+    assert press == PressAction(buttons=("A",), seconds=0.13)
+    assert labels == ("短く向き直る", "跳ぶ")
+
+
+def test_adjustment_keeps_fixed_fields_and_only_combines_independent_groups():
+    data = {
+        "index": 1,
+        "groups": [
+            [
+                {"label": "左", "direction": "left"},
+                {"label": "右", "direction": "right"},
+            ],
+            [
+                {"label": "弱く短く", "strength": 0.4, "seconds": 0.1},
+                {"label": "強く長く", "strength": 1, "seconds": 0.2},
+            ],
+        ],
+    }
+    value = delegate_with("start", choices=[{**choice(), "adjust": data}])
+    value["macros"] = {
+        "set": {
+            "attack": [
+                {"type": "wait", "seconds": 0.1},
+                {
+                    "type": "press",
+                    "buttons": ["A"],
+                    "sticks": {"left": {"x": 0, "y": 1}},
+                },
+            ]
+        }
+    }
+    decision = assert_decision(parse_delegate(value))
+    spec = decision.delegate.choices[0].adjust
+    base = spec.target(decision.macros_set["attack"])
+    press, labels = spec.resolve(
+        base, {"adjust_0": {"v0": 0.8, "v1": 0.2}, "adjust_1": {"v0": 0.9, "v1": 0.1}}
+    )
+    assert press == PressAction(buttons=("A",), sticks={"left": (-0.4, 0)}, seconds=0.1)
+    assert labels == ("左", "弱く短く")
+    with pytest.raises(ValueError):
+        spec.resolve(base, {"adjust_0": {"other": 1}})
+    context = DelegateContext(True, decision.delegate, decision.macros_set)
+    # 操作列を更新した後も、調整対象の位置に press があることを確かめる。
+    invalid = parse_delegate(
+        {"macros": {"set": {"attack": [{"type": "wait", "seconds": 0.2}]}}}, context
+    )
+    assert_error_at(invalid, "delegate.choices.attack.adjust")

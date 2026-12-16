@@ -9,6 +9,8 @@ dependencies = [
     "numpy>=2.5.4",
     "opencv-python-headless>=5.0.0.93",
     "httpx>=0.28.1",
+    "aiortc>=1.14,<2",
+    "av>=14",
 ]
 
 [project.scripts]

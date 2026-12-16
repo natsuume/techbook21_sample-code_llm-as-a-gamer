@@ -36,7 +36,7 @@
     - project_doc_max_bytes=0 で、リポジトリーの AGENTS.md (リポジトリーのルートから作業ディレクトリーまで) を
       読ませない。$CODEX_HOME/AGENTS.md (既定 ~/.codex/AGENTS.md) は、これでも読まれる (止める設定は見つかって
       いない)
-    - ~/.codex/config.toml のほかの設定 (service_tier など) は効く (Claude 版の --setting-sources project のように、
+    - 主ループは thread/start で Fast (priority) を指定する。~/.codex/config.toml のほかの設定は効く (Claude 版の --setting-sources project のように、
       ユーザーの設定ファイルをまとめて読ませない方法は使っていない)
     - 子プロセスの環境変数から、ほかの層の API キー (HIDDEN_ENV_NAMES。OPENAI_API_KEY を含む) と CODEX_AUTH_ENV_NAMES を
       除き、ユーザーのログイン (codex login) で動かす (build_codex_env)
@@ -220,7 +220,7 @@ def build_thread_start_params(
 ) -> dict[str, object]:
     """thread/start の引数を返す。
 
-    {"cwd": str(run_dir), "model": model, "developerInstructions": instructions, "approvalPolicy": "never",
+    {"cwd": str(run_dir), "model": model, "serviceTier": "priority", "developerInstructions": instructions, "approvalPolicy": "never",
      "ephemeral": true, "permissions": CODEX_PERMISSION_PROFILE, "config": build_thread_config(native_codex_dir)}
     run_dir は実行ディレクトリーのシンボリックリンクを解決した絶対パス。ephemeral のスレッドは ~/.codex に残らない。
     instructions が空なら ValueError にする。
@@ -230,6 +230,7 @@ def build_thread_start_params(
     return {
         "cwd": str(run_dir),
         "model": model,
+        "serviceTier": "priority",
         "developerInstructions": instructions,
         "approvalPolicy": CODEX_APPROVAL_POLICY,
         "ephemeral": True,

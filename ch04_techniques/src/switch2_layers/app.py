@@ -84,12 +84,17 @@ from switch2_layers.frames.frame_buffer import CapturedFrame, FrameBuffer
 from switch2_layers.frames.frame_store import FrameStore, latest_frame_t
 from switch2_layers.frames.latest_frames import LatestFrames
 from switch2_layers.frames.surface_frames import BoxDrawingPlan
-from switch2_layers.hardware.capture_source import CaptureSource, LatestFrameReader
+from switch2_layers.hardware.capture_source import (
+    CaptureSource,
+    LatestFrameReader,
+    RestartableCaptureReader,
+)
 from switch2_layers.hardware.capture_watcher import (
     REASON_CAPTURE_ENDED,
     REASON_NO_FIRST_FRAME,
     REASON_STALE_FRAME,
     CaptureWatcher,
+    ReconnectingCaptureWatcher,
 )
 from switch2_layers.hardware.pad_output import PadOutput, ReportSender
 from switch2_layers.middle.middle_input_builder import has_recorded_frame
@@ -106,6 +111,7 @@ from switch2_layers.orchestrator.claude_stream_session import (
     SESSION_CLOSE_GRACE_S,
     StreamProcessStarter,
 )
+from switch2_layers.orchestrator.live_trial import LiveTrial
 from switch2_layers.orchestrator.monitor_loop import MonitorAsker
 from switch2_layers.orchestrator.orchestrator_assembly import (
     OrchestratorLoopParts,
@@ -118,7 +124,7 @@ from switch2_layers.pad_action import PadAction
 from switch2_layers.progress.progress_loop import ProgressLoop
 from switch2_layers.progress.progress_state import read_progress_state
 from switch2_layers.progress.screen_progress import ScreenProgressTracker
-from switch2_layers.records.operation_log import OperationLog
+from switch2_layers.records.operation_log import OperationEvent, OperationLog
 from switch2_layers.records.run_log import (
     EVENT_CLEAN_UP_END,
     EVENT_FRAMES_DROPPED,
@@ -287,6 +293,7 @@ class OrchestratorLayersParts:
     signal_process_group: Callable[[int, int], None] | None = None
     environ: Mapping[str, str] | None = None
     switch_skills_dir: Path = DEFAULT_SWITCH_SKILLS_DIR
+    live: LiveTrial | None = None
 
 
 def monitor_loop_failure_reason(description: str) -> str:
@@ -317,7 +324,7 @@ class _StartedParts:
     pad_output: PadOutput
     frame_store: FrameStore
     capture_source: CaptureSource
-    capture_watcher: CaptureWatcher
+    capture_watcher: CaptureWatcher | ReconnectingCaptureWatcher
     deep_scheduler: DeepScheduler | None
     loop_threads: tuple[threading.Thread, ...]
     main_loop_thread: threading.Thread | None = None
@@ -922,11 +929,18 @@ class LayersApp:
         """
         settings = self.settings
         operation_log = OperationLog(paths.operations_log, clock)
+        live = parts.live if isinstance(parts, OrchestratorLayersParts) else None
+
+        def record_operation(event: OperationEvent) -> None:
+            operation_log.write(event)
+            if live is not None:
+                live.record_operation(event)
+
         pad_output = PadOutput(
             parts.report_sender,
             ALL_BUTTONS,
             clock=parts.monotonic,
-            on_operation=operation_log.write,
+            on_operation=record_operation,
         )
         built.pad_output = pad_output
         frame_buffer = FrameBuffer()
@@ -970,6 +984,8 @@ class LayersApp:
         clock = RunClock(parts.monotonic)
         paths = create_run_directory(settings.runs_dir, parts.local_now())
         create_empty_notes(paths)
+        if parts.live is not None:
+            parts.live.update(notes_dir=paths.notes_dir)
         if parts.initial_instruction is not None:
             write_initial_instruction(paths, parts.initial_instruction)
         run_log = RunLog(paths.run_log, clock)
@@ -983,6 +999,7 @@ class LayersApp:
         shared = self._build_output_and_capture(
             parts, None, paths, clock, built, latest_frames
         )
+        live = parts.live
         # 6〜7: 操作の実行と監視・主ループ
         loops = build_orchestrator_loops(
             OrchestratorLoopParts(
@@ -991,7 +1008,11 @@ class LayersApp:
                 run_log=run_log,
                 pad_output=shared.pad_output,
                 latest_frame=shared.frame_buffer.latest,
-                latest_frames=latest_frames.snapshot,
+                latest_frames=(
+                    lambda: latest_frames.snapshot(since=live.snapshot().capture_since)
+                )
+                if live
+                else latest_frames.snapshot,
                 monitor=parts.monitor,
                 initial_instruction=parts.initial_instruction,
                 on_stop=self.request_stop,
@@ -1000,19 +1021,42 @@ class LayersApp:
                 environ=parts.environ,
                 switch_skills_dir=parts.switch_skills_dir,
                 buffered_frames=shared.frame_buffer.frames,
+                live=parts.live,
             ),
             settings,
         )
+        watcher = shared.capture_watcher
+        if live and isinstance(parts.frame_reader, RestartableCaptureReader):
+            watcher = ReconnectingCaptureWatcher(
+                parts.frame_reader.is_ended,
+                shared.capture_source.latest_t,
+                clock,
+                parts.frame_reader.restart,
+                loops.controller.capture_reconnecting,
+                loops.controller.capture_restored,
+            )
+
         # 8: 安全の監視 (実行を始めるときの確かめが通ったら 6 と 7 を始める。照合の結果は使わない)
         safety_monitor = SafetyMonitor(
             SafetyMonitorParts(
                 checker=parts.safety,
-                latest_frame=shared.frame_buffer.latest,
+                latest_frame=lambda: (
+                    None
+                    if live and live.snapshot().capture_attempt
+                    else shared.frame_buffer.latest()
+                ),
                 clock=clock,
                 safety_log=paths.safety_log,
                 on_stop=self.request_stop,
                 on_start_passed=loops.set_started,
                 on_system_screen=_ignore_system_screen,
+                review_detection=(
+                    lambda detection: loops.controller.review_safety(
+                        detection, self._stop_event
+                    )
+                )
+                if parts.live is not None
+                else None,
             ),
             SafetyMonitorSettings(
                 interval_s=settings.safety_interval_s,
@@ -1079,7 +1123,7 @@ class LayersApp:
                 pad_output=shared.pad_output,
                 frame_store=shared.frame_store,
                 capture_source=shared.capture_source,
-                capture_watcher=shared.capture_watcher,
+                capture_watcher=watcher,
                 deep_scheduler=None,
                 loop_threads=loop_threads,
                 main_loop_thread=main_loop_thread,
@@ -1454,6 +1498,13 @@ class LayersApp:
         counted_interrupt_t: float | None = None
         while not self._stop_event.is_set():
             try:
+                if (
+                    isinstance(self.parts, OrchestratorLayersParts)
+                    and self.parts.live is not None
+                    and self.parts.live.stop_requested.is_set()
+                ):
+                    self.request_stop(REASON_INTERRUPTED)
+                    continue
                 capture_reason = started.capture_watcher.check_once()
                 if capture_reason is not None:
                     self.request_stop(capture_reason)

@@ -33,7 +33,18 @@ from switch2_layers.error_text import describe_exception
 from switch2_layers.frames.frame_buffer import CapturedFrame
 from switch2_layers.frames.image_encoding import DEFAULT_JPEG_QUALITY
 from switch2_layers.frames.latest_frames import LatestFrame
-from switch2_layers.orchestrator.decision_types import DelegateStart, DelegateUpdate
+from switch2_layers.orchestrator.decision_types import (
+    Action,
+    DelegateChoice,
+    DelegateStart,
+    DelegateUpdate,
+    PressAction,
+)
+from switch2_layers.orchestrator.delegate_conditions import (
+    Observation,
+    evaluate_conditions,
+    matches_conditions,
+)
 from switch2_layers.orchestrator.delegate_questions import (
     DELEGATE_QUESTION_NAME,
     MAX_RECENT_PICKS,
@@ -45,12 +56,14 @@ from switch2_layers.orchestrator.delegate_questions import (
     choose_option,
     delegate_option_names,
 )
+from switch2_layers.orchestrator.live_trial import LiveTrial
 from switch2_layers.orchestrator.monitor_loop import MonitorAsker
 from switch2_layers.orchestrator.orchestrator_events import (
     DelegateEnd,
     DelegatePick,
     DelegationStatus,
 )
+from switch2_layers.orchestrator.turn_input import action_to_json
 from switch2_layers.run_clock import RunClock
 from switch2_layers.safety.safety_monitor import build_safety_image
 from switch2_layers.surface.jev_client import JevAnswers, JevImage
@@ -79,7 +92,7 @@ RUN_STOP_DETAIL = "the run stopped"
 #   continued  実行中の行動を続けた (none・1 回目の return_control・数に満たない失敗)
 #   returned   操作権を主ループに返した (return_control が続いた・失敗が続いた)
 #   ignored    応答を使わなかった (要求を送った後に委任を始め直した・置き換えた・終えた)
-DelegateHandling = Literal["started", "continued", "returned", "ignored"]
+DelegateHandling = Literal["started", "continued", "returned", "ignored", "adjusting"]
 
 
 @dataclass(frozen=True)
@@ -96,6 +109,9 @@ class DelegateSettings:
     max_errors: int = DEFAULT_MAX_DELEGATE_ERRORS
     request_interval_s: float = DELEGATE_REQUEST_INTERVAL_S
     jpeg_quality: int = DEFAULT_JPEG_QUALITY
+    adjustments_enabled: bool = False
+    conditions_enabled: bool = False
+    execution_conditions_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -105,8 +121,7 @@ class DelegateRequestResult:
     serial          要求を送ったときの委任の通し番号 (モジュールの docstring の「委任の通し番号」)
     frame_ts        送った画像の元のフレームの時刻 (古い順)
     option_names    その要求で送った (送ろうとした) 選択肢の名前 (delegate_questions.delegate_option_names(choices) の
-                    順)。失敗した要求でも入れる。delegate.jsonl の chosen は、この名前と probabilities で決める
-                    (要求を送った後に update で choices を置き換えても、応答の確率と食い違わないため)
+                    順)。実行条件が有効な要求では、採用できる候補を executable_names に保存する。
     t_sent          ask を呼んだ時刻
     t_received      ask が戻った (または例外を出した) 時刻
     probabilities   選択肢の名前 → 確率 (option_names の順)。失敗したら None
@@ -122,6 +137,17 @@ class DelegateRequestResult:
     probabilities: Mapping[str, float] | None
     usage: object | None
     error: str | None
+    condition_states: Mapping[str, Observation] | None = None
+    condition_report: dict[str, object] | None = None
+    executable_names: tuple[str, ...] | None = None
+
+    @property
+    def eligible_names(self) -> tuple[str, ...]:
+        return (
+            self.option_names
+            if self.executable_names is None
+            else self.executable_names
+        )
 
 
 @dataclass(frozen=True)
@@ -157,6 +183,91 @@ def select_delegate_frames(
     return selected
 
 
+def prepare_delegate_images(
+    frames: Sequence[CapturedFrame],
+    image_width: int,
+    jpeg_quality: int,
+    make_reference: Callable[[], str],
+) -> tuple[list[JevImage], list[DelegateStateFrame]]:
+    images: list[JevImage] = []
+    state_frames: list[DelegateStateFrame] = []
+    for frame in frames:
+        jpeg = build_safety_image(frame, image_width, jpeg_quality)
+        reference = make_reference()
+        images.append(JevImage(reference, jpeg))
+        state_frames.append(DelegateStateFrame(frame.t, reference))
+    return images, state_frames
+
+
+@dataclass(frozen=True, eq=False)
+class AdjustmentRequest:
+    selection: DelegateRequestResult
+    choice: DelegateChoice
+    macro: tuple[Action, ...]
+    revision: int
+
+
+@dataclass(frozen=True)
+class AdjustmentResult:
+    t_sent: float
+    t_received: float
+    frame_ts: tuple[float, ...]
+    press: PressAction | None
+    labels: tuple[str, ...]
+    usage: object | None
+    error: str | None
+
+
+def ask_adjustment(
+    request: AdjustmentRequest,
+    asker: MonitorAsker,
+    values: DelegateStart,
+    recent_picks: Sequence[DelegatePick],
+    frames: Sequence[CapturedFrame],
+    settings: DelegateSettings,
+    clock: RunClock,
+    make_reference: Callable[[], str],
+    publish: Callable[[float, tuple[tuple[float, bytes], ...]], bool],
+) -> AdjustmentResult | None:
+    """2段目。最新の画像で選択が必要なグループを一度に問い、固定した値と合わせて操作に変換する。"""
+    spec = request.choice.adjust
+    assert spec is not None
+    times = tuple(frame.t for frame in frames)
+    sent = clock.now()
+    usage = None
+    try:
+        if not frames:
+            raise ValueError("no current frame for input adjustment")
+        images, references = prepare_delegate_images(
+            frames, settings.image_width, settings.jpeg_quality, make_reference
+        )
+        base = spec.target(request.macro)
+        state = build_delegate_state(
+            values.tasks, values.cautions, recent_picks, references
+        )
+        state.update(
+            instructions="最新画像に合わせ、質問にある各入力グループから一つずつ選びます。候補が一つのグループはその値で実行します。",
+            action=request.choice.description,
+            fallback_input=action_to_json(base),
+            adjustment=spec.as_json(),
+        )
+        sent = clock.now()
+        if not publish(
+            sent, tuple((t, img.jpeg) for t, img in zip(times, images, strict=True))
+        ):
+            return None
+        answers = asker.ask(state, spec.questions(), images)
+        received = clock.now()
+        usage = answers.usage
+        press, labels = spec.resolve(base, answers.choices)
+        return AdjustmentResult(sent, received, times, press, labels, usage, None)
+    except Exception as error:
+        logger.debug("delegate input adjustment failed", exc_info=True)
+        return AdjustmentResult(
+            sent, clock.now(), times, None, (), usage, describe_exception(error)
+        )
+
+
 def ask_delegate(
     asker: MonitorAsker,
     values: DelegateStart,
@@ -167,26 +278,25 @@ def ask_delegate(
     image_width: int,
     jpeg_quality: int,
     make_reference: Callable[[], str],
+    live: LiveTrial | None = None,
+    condition_history: Mapping[str, Observation] | None = None,
+    *,
+    filter_presentation: bool | None = None,
+    filter_execution: bool = False,
 ) -> DelegateRequestResult:
-    """委任の通し番号 serial の要求を 1 回送り、結果を返す (結果の serial は引数の値、frame_ts は frames の時刻、
-    option_names は delegate_questions.delegate_option_names(values.choices)。失敗した結果でも同じ)。
+    """委任の行動を 1 回選ぶ。frames は古い順で、空なら ValueError。
 
-    1. frames (古い順) の各フレームについて、jpeg = safety.safety_monitor.build_safety_image(フレーム, image_width,
-       jpeg_quality)、reference = make_reference() とする
-    2. t_sent = clock.now() で asker.ask(delegate_questions.build_delegate_state(values.tasks, values.cautions,
-       recent_picks, [DelegateStateFrame(フレームの t, reference), ...]),
-       [delegate_questions.build_delegate_question(values.choices)], [JevImage(reference, jpeg), ...]) を呼び
-       (画像は frames の順)、戻ったら (例外でも) t_received = clock.now()
-    3. 答えから、read_delegate_probabilities(答え, option_names) で選択肢の順の確率を取り出す
-    1〜3 のどこで出た例外 (Exception。画像の作成と参照文字列の作成の失敗、jev_client.JevError、それ以外の ask の例外を
-    含む) も、答えに問いか選択肢の確率が無いことも失敗とし、例外を出さずに、probabilities と usage を None、error を
-    error_text.describe_exception(例外) にした結果を返す。ask を呼ぶ前に失敗したときは、t_sent と t_received を、
-    失敗したときの clock.now() にする。frames が空なら ValueError を出す (呼び出し側は空なら要求を送らない)。
+    条件判定が有効なら、最後の画像で条件をまとめて判定してから、提示する候補を決める。
+    行動選択にはすべての画像を渡し、提示した候補名・確率・要求時刻・委任の通し番号を返す。
+    画像の準備や行動選択に失敗した場合は error に理由を入れる。
     """
     if not frames:
         raise ValueError("a delegate request needs at least one frame")
     option_names = delegate_option_names(values.choices)
     frame_ts = tuple(frame.t for frame in frames)
+    states = None
+    report = None
+    executable_names = None
 
     def failure(t_sent: float, error: Exception) -> DelegateRequestResult:
         return DelegateRequestResult(
@@ -198,32 +308,64 @@ def ask_delegate(
             probabilities=None,
             usage=None,
             error=describe_exception(error),
+            condition_states=states,
+            condition_report=report,
         )
 
     try:
-        images: list[JevImage] = []
-        state_frames: list[DelegateStateFrame] = []
-        for frame in frames:
-            jpeg = build_safety_image(frame, image_width, jpeg_quality)
-            reference = make_reference()
-            images.append(JevImage(reference, jpeg))
-            state_frames.append(DelegateStateFrame(frame.t, reference))
+        images, state_frames = prepare_delegate_images(
+            frames, image_width, jpeg_quality, make_reference
+        )
         state = build_delegate_state(
             values.tasks, values.cautions, recent_picks, state_frames
         )
-        question = build_delegate_question(values.choices)
     except Exception as error:
         logger.debug("building the delegate request failed", exc_info=True)
         return failure(clock.now(), error)
     t_sent = clock.now()
+    if live is not None:
+        live.update(
+            jev_thinking=True,
+            request_t=t_sent,
+            images=tuple(
+                (t, image.jpeg) for t, image in zip(frame_ts, images, strict=True)
+            ),
+        )
     try:
+        choices = values.choices
+        if filter_presentation is None:
+            filter_presentation = condition_history is not None
+        if (filter_presentation or filter_execution) and values.conditions:
+            states, report = evaluate_conditions(
+                asker, values.conditions, condition_history or {}, images[-1]
+            )
+            report["seconds"] = round(clock.now() - t_sent, 3)
+            if filter_presentation:
+                choices = tuple(
+                    c for c in choices if matches_conditions(c.when, states)
+                )
+            option_names = delegate_option_names(choices)
+            report["options"] = list(option_names)
+            if filter_execution:
+                executable_names = delegate_option_names(
+                    tuple(
+                        c for c in choices if matches_conditions(c.execute_when, states)
+                    )
+                )
+                report["executable_options"] = list(executable_names)
+        question = build_delegate_question(choices, values.none_description)
         answers = asker.ask(state, [question], images)
     except Exception as error:
         logger.debug("delegate request failed", exc_info=True)
         return failure(t_sent, error)
+    finally:
+        if live is not None:
+            live.update(jev_thinking=False)
     t_received = clock.now()
     try:
         probabilities = read_delegate_probabilities(answers, option_names)
+        if executable_names is not None and report is not None:
+            report["preferred"] = choose_option(probabilities, option_names)
     except (ValueError, TypeError) as error:
         return failure(t_sent, error)
     return DelegateRequestResult(
@@ -235,6 +377,9 @@ def ask_delegate(
         probabilities=probabilities,
         usage=answers.usage,
         error=None,
+        condition_states=states,
+        condition_report=report,
+        executable_names=executable_names,
     )
 
 
@@ -300,6 +445,7 @@ class ActiveDelegation:
         if max_errors < 1:
             raise ValueError(f"max errors must be 1 or more: {max_errors}")
         self._values = values
+        self.condition_history: Mapping[str, Observation] = {}
         self._started_t = started_t
         self._max_errors = max_errors
         self._picks: deque[DelegatePick] = deque(maxlen=MAX_RECENT_PICKS)
@@ -321,7 +467,14 @@ class ActiveDelegation:
 
     def update(self, update: DelegateUpdate) -> None:
         """update の None でない欄で、委任の値を置き換える。直近の行動と回数は変えない (実行中の行動も止めない)。"""
-        self._values = apply_delegate_update(self._values, update)
+        previous = self._values
+        self._values = apply_delegate_update(previous, update)
+        self.condition_history = {
+            name: state
+            for name, state in self.condition_history.items()
+            if name in self._values.conditions
+            and self._values.conditions[name] == previous.conditions.get(name)
+        }
 
     def recent_picks(self) -> tuple[DelegatePick, ...]:
         """今の委任で直近に選んで始めた行動を、古い順に返す (最大 delegate_questions.MAX_RECENT_PICKS 件)。"""
@@ -340,11 +493,14 @@ class ActiveDelegation:
         return self._failure_count
 
     def record_answer(
-        self, probabilities: Mapping[str, float], t: float
+        self,
+        probabilities: Mapping[str, float],
+        t: float,
+        option_names: Sequence[str] | None = None,
     ) -> DelegateAnswer:
         """答えのあった要求を記録し、どうするかを返す。t は行動を始める時刻 (今の時刻)。
 
-        1. chosen = delegate_questions.choose_option(probabilities, delegate_option_names(values.choices))
+        1. 提示した選択肢の確率から chosen を選ぶ。option_names を省略した場合は全候補を対象にする。
         2. 失敗の続いた回数を 0 に戻し、chosen の選んだ回数を 1 足す (1 回目の RETURN_CONTROL_OPTION も数える)
         3. chosen が
              行動の名前              「操作を返す」の回数を 0 に戻し、DelegatePick(chosen, t) を直近の行動に足して、
@@ -354,11 +510,13 @@ class ActiveDelegation:
                                     DelegateAnswer(chosen, None, DelegateEnd("jev_return", delegate_return_detail(回数),
                                     chosen_counts(), failure_count))、ならなければ DelegateAnswer(chosen, None, None)
                                     を返す
-        probabilities にどれかの選択肢の名前が無ければ KeyError。呼び出し側は、今の委任と同じ通し番号で送った要求の
-        確率だけを渡す (そのとき、要求で送った選択肢の名前は、今の値の選択肢の名前と同じ)。
+        提示した選択肢の確率が欠けていれば KeyError。呼び出し側は今の委任と同じ通し番号の結果を渡す。
         """
         chosen = choose_option(
-            probabilities, delegate_option_names(self._values.choices)
+            probabilities,
+            option_names
+            if option_names is not None
+            else delegate_option_names(self._values.choices),
         )
         self._errors_in_a_row = 0
         self._chosen_counts[chosen] = self._chosen_counts.get(chosen, 0) + 1
@@ -417,4 +575,12 @@ def apply_delegate_update(
         tasks=values.tasks if update.tasks is None else update.tasks,
         cautions=values.cautions if update.cautions is None else update.cautions,
         choices=values.choices if update.choices is None else update.choices,
+        conditions=values.conditions
+        if update.conditions is None
+        else update.conditions,
+        none_description=(
+            values.none_description
+            if update.none_description is None
+            else update.none_description
+        ),
     )

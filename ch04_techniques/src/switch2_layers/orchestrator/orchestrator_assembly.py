@@ -29,9 +29,15 @@ from switch2_layers.orchestrator.codex_main_loop_session import (
     CodexMainLoopSessionFactory,
 )
 from switch2_layers.orchestrator.codex_session_command import codex_skills_dir
+from switch2_layers.orchestrator.controller_check import CHECK_FORMAT_INSTRUCTION
 from switch2_layers.orchestrator.decision_parser import parse_decision
 from switch2_layers.orchestrator.decision_types import Decision, DecisionError
+from switch2_layers.orchestrator.delegate_adjustment import (
+    INSTRUCTIONS as ADJUSTMENT_INSTRUCTIONS,
+)
+from switch2_layers.orchestrator.delegate_conditions import condition_instructions
 from switch2_layers.orchestrator.delegate_loop import DelegateSettings
+from switch2_layers.orchestrator.live_trial import LiveTrial
 from switch2_layers.orchestrator.main_loop import (
     DecisionParser,
     OrchestratorMainLoop,
@@ -49,6 +55,7 @@ from switch2_layers.orchestrator.orchestrator_instructions import (
     delegate_instructions,
     orchestrator_instructions,
 )
+from switch2_layers.orchestrator.software_close import CLOSE_FORMAT_INSTRUCTION
 from switch2_layers.orchestrator.turn_input import FRAMES_GUIDE_TEXT
 from switch2_layers.records.run_log import RunLog
 from switch2_layers.run_clock import RunClock
@@ -95,6 +102,7 @@ class OrchestratorLoopParts:
     environ: Mapping[str, str] | None
     switch_skills_dir: Path
     buffered_frames: Callable[[], Sequence[CapturedFrame]] | None = None
+    live: LiveTrial | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +184,18 @@ def codex_agent_parts(
     instructions = (
         codex_delegate_instructions() if delegate else codex_orchestrator_instructions()
     )
+    if parts.live is not None:
+        instructions += CHECK_FORMAT_INSTRUCTION + CLOSE_FORMAT_INSTRUCTION
+    elif delegate and settings.delegate_adjustments:
+        instructions += ADJUSTMENT_INSTRUCTIONS
+    if (
+        delegate
+        and not parts.live
+        and (settings.delegate_conditions or settings.delegate_execution_conditions)
+    ):
+        instructions += condition_instructions(
+            settings.delegate_conditions, settings.delegate_execution_conditions
+        )
     return MainLoopAgentParts(
         instructions=instructions,
         session_factory=CodexMainLoopSessionFactory(
@@ -233,6 +253,7 @@ def build_orchestrator_loops(
                 paths=parts.paths,
                 latest_frames=parts.latest_frames,
                 buffered_frames=parts.buffered_frames,
+                live=parts.live,
                 run_log=parts.run_log,
             ),
             OrchestratorSettings(
@@ -241,11 +262,24 @@ def build_orchestrator_loops(
                 delegate=DelegateSettings(
                     image_width=settings.delegate_image_width,
                     max_errors=settings.max_delegate_errors,
+                    adjustments_enabled=settings.delegate_adjustments,
+                    conditions_enabled=settings.delegate_conditions,
+                    execution_conditions_enabled=settings.delegate_execution_conditions,
                 ),
             ),
         )
         parse = delegate_decision_parser(controller)
         instructions = delegate_instructions()
+        if parts.live is not None:
+            instructions += CHECK_FORMAT_INSTRUCTION + CLOSE_FORMAT_INSTRUCTION
+        elif settings.delegate_adjustments:
+            instructions += ADJUSTMENT_INSTRUCTIONS
+        if not parts.live and (
+            settings.delegate_conditions or settings.delegate_execution_conditions
+        ):
+            instructions += condition_instructions(
+                settings.delegate_conditions, settings.delegate_execution_conditions
+            )
     else:
         controller = OrchestratorController(
             OrchestratorParts(
@@ -286,9 +320,11 @@ def build_orchestrator_loops(
             session_factory=agent_parts.session_factory,
             skills_dir=agent_parts.skills_dir,
             frames_guide_text=agent_parts.frames_guide_text,
+            live=parts.live,
         ),
         OrchestratorMainLoopSettings(
             rotate_tokens=settings.rotate_tokens,
+            async_handoff=settings.async_handoff,
             turn_timeout_s=settings.turn_timeout_s,
             max_decision_errors=settings.max_decision_errors,
         ),

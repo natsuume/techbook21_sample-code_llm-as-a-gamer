@@ -338,6 +338,10 @@ class RunSettings:
     max_delegate_errors: int = DEFAULT_MAX_DELEGATE_ERRORS
     agent: AgentKind = DEFAULT_AGENT
     codex_model: str = DEFAULT_CODEX_MODEL
+    delegate_adjustments: bool = False
+    delegate_conditions: bool = False
+    delegate_execution_conditions: bool = False
+    async_handoff: bool = True
 
 
 @dataclass(frozen=True)

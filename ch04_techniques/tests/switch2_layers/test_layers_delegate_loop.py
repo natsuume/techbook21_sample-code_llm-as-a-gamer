@@ -135,13 +135,14 @@ def ask(
     result: JevAnswers | Exception,
     frames: Sequence[CapturedFrame],
     picks: Sequence[DelegatePick] = (),
+    values: DelegateStart = VALUES,
 ):
     """t=20.0 の偽の時計で ask_delegate を 1 回呼び、(結果, 送り先の偽物) を返す。ask は 0.4 秒かかる。"""
     monotonic = FakeMonotonic(20.0)
     asker = RecordingAsker(result, monotonic, seconds=0.4)
     result_of_ask = ask_delegate(
         asker,
-        VALUES,
+        values,
         picks,
         frames,
         7,
@@ -324,6 +325,17 @@ def test_delegate_update_replaces_only_the_given_values():
         cautions=VALUES.cautions,
         choices=VALUES.choices,
     )
+
+
+def test_updated_wait_condition_reaches_jev_after_an_unrelated_update():
+    delegation = ActiveDelegation(VALUES, started_t=5.0, max_errors=5)
+    condition = "発射演出が終わるまで待つ。"
+    delegation.update(DelegateUpdate(none_description=condition))
+    delegation.update(DelegateUpdate(tasks=("敵を倒す",)))
+    _, asker = ask(answers(none=1.0), [frame_at(6.0)], values=delegation.values)
+    [(_, questions, _)] = asker.calls
+    assert questions[0].choices[0].name == "none"
+    assert questions[0].choices[0].description == condition
 
 
 def test_delegate_status_has_the_start_time_values_last_pick_and_return_streak():

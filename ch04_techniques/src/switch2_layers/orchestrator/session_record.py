@@ -19,18 +19,18 @@ orchestrator/turns.jsonl の行 (1 ターンに 1 行。result を受け取っ�
      時刻 (受け取らなかったら null), "duration_s": t_result - t_sent (小数第 3 位に丸める。受け取らなかったら null),
      "input_text": 送ったテキストのブロックの文 (画像のラベルは除く), "images": 送った画像の元になった一定間隔の
      フレームの、frames/interval/ の画像の実行ディレクトリーからの相対パス (古い順。frames/latest/ のパスではない),
-     "response_json": 最後の assistant の文の、最後の ```json のブロックの中身 (無ければ null),
+     "response_json": 最後の assistant の文から検証対象に選んだ JSON の原文 (候補が無ければ null),
      "errors": parse_decision の誤りの説明のリスト (誤りが無い・読まなかったら null), "outcome": TurnOutcome の値,
      "usage_tokens": result を受け取った時点 (受け取らなかったら、ターンを終えた時点) のセッションの使用量}
 """
 
 import logging
-import re
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
 from switch2_layers.file_io import append_json_line
+from switch2_layers.orchestrator.response_json import split_response
 from switch2_layers.run_directory import RunPaths
 
 # logging を設定しなければ、WARNING 以上は標準エラー出力に書かれる
@@ -40,10 +40,6 @@ logger = logging.getLogger(__name__)
 SESSION_EVENT_START = "start"
 SESSION_EVENT_END = "end"
 SESSION_EVENT_COMPACT = "compact"
-# 応答の本文の ```json のブロックの開きの行 (行全体。前後の空白を許す)
-JSON_FENCE_OPEN_PATTERN = re.compile(r"[ \t]*```json[ \t]*")
-# ブロックの閉じの行 (言語名の付かない、フェンスだけの行。前後の空白を許す)
-FENCE_CLOSE_PATTERN = re.compile(r"[ \t]*```[ \t]*")
 
 
 class SessionEndReason(StrEnum):
@@ -96,30 +92,8 @@ class TurnRecord:
 
 
 def last_json_block(text: str | None) -> str | None:
-    """text の最後の、閉じた ```json のブロックの中身を返す。text が None か、閉じたブロックが無ければ None。
-
-    text を行に分け (\\n と \\r\\n)、前から次の規則で読む:
-        - JSON_FENCE_OPEN_PATTERN に fullmatch する行で、ブロックを開く。開いている間に同じ形の行が現れたら、
-          そこから数え直す (前の開きの行と、その後の行は捨てる)
-        - 開いている間に FENCE_CLOSE_PATTERN に fullmatch する行が現れたら、そのブロックを閉じる。中身は開きの行と
-          閉じの行の間の行を \\n でつないだもの。```text のように言語名の付いた行は閉じの行にしない (中身に含める)
-        - 最後まで閉じなかったブロックは使わない
-    閉じたブロックのうち最後のものの中身を返す。記録 (turns.jsonl の response_json) のためだけに使い、JSON として
-    読めるかは確かめない。
-    """
-    if text is None:
-        return None
-    last: str | None = None
-    block: list[str] | None = None
-    for line in text.replace("\r\n", "\n").split("\n"):
-        if JSON_FENCE_OPEN_PATTERN.fullmatch(line):
-            block = []
-        elif block is not None and FENCE_CLOSE_PATTERN.fullmatch(line):
-            last = "\n".join(block)
-            block = None
-        elif block is not None:
-            block.append(line)
-    return last
+    """実際に検証する最後の判断候補を、補正前の表記で記録する。"""
+    return split_response(text).candidate if text else None
 
 
 def session_start_row(t: float, session: int, stream: str) -> dict[str, object]:

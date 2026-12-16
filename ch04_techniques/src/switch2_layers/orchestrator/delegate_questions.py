@@ -29,7 +29,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from switch2_layers.frames.surface_frames import format_frame_label
-from switch2_layers.orchestrator.decision_types import DelegateChoice
+from switch2_layers.orchestrator.decision_types import (
+    NONE_OPTION_DESCRIPTION,
+    DelegateChoice,
+)
 from switch2_layers.orchestrator.orchestrator_events import DelegatePick
 from switch2_layers.surface.surface_questions import (
     Choice,
@@ -42,7 +45,6 @@ from switch2_layers.surface.surface_questions import (
 DELEGATE_QUESTION_NAME = "delegate"
 # 何もしない選択肢の名前 (先頭に置く)。実行中の行動を続ける
 NONE_OPTION = "none"
-NONE_OPTION_DESCRIPTION = "何もしない (実行中の行動を続ける)"
 # 操作を返す選択肢の名前 (最後に置く)
 RETURN_CONTROL_OPTION = "return_control"
 RETURN_CONTROL_OPTION_DESCRIPTION = (
@@ -65,13 +67,13 @@ DELEGATE_INSTRUCTIONS = (
     "`recent_actions` は、あなたが直近に選んで始めた行動と、始めた時刻です。\n"
     "問いの選択肢から、tasks を進めるために今とる行動を 1 つ選びます。"
     "行動を選ぶと、実行中の行動の残りを捨てて、その行動を始めます。"
-    "none は何もせず、実行中の行動を続けます。\n"
+    "none は、待つ理由があるときに選びます。新しい操作を始めず、実行中の行動があればそのまま続けます。\n"
     "リアルタイムの場面が終わったら、return_control を選びます。"
 )
 # 問いの文
 DELEGATE_QUESTION_TEXT = (
     "`frames` の最後の画面で、tasks を進めるために今とる行動はどれか。"
-    "何もしないなら none、リアルタイムの場面が終わったなら return_control。"
+    "委任を続けて待つ条件は none の説明に従い、委任を終える画面なら return_control を選びます。"
 )
 
 
@@ -90,24 +92,22 @@ class DelegateStateFrame:
 def delegate_option_names(choices: Sequence[DelegateChoice]) -> tuple[str, ...]:
     """行動 choices の問いの選択肢の名前 (NONE_OPTION, 行動の名前..., RETURN_CONTROL_OPTION) を、選択肢の順で返す。
 
-    choices が空なら ValueError。
+    条件判定後の choices が空でも予約の 2 候補を返す。
     """
-    if not choices:
-        raise ValueError("delegate choices must not be empty")
     return (NONE_OPTION, *(choice.name for choice in choices), RETURN_CONTROL_OPTION)
 
 
-def build_delegate_question(choices: Sequence[DelegateChoice]) -> SurfaceQuestion:
+def build_delegate_question(
+    choices: Sequence[DelegateChoice], none_description: str = NONE_OPTION_DESCRIPTION
+) -> SurfaceQuestion:
     """行動 choices の choice の問い 1 問を返す (モジュールの docstring の「問い」)。
 
     instructions は DELEGATE_QUESTION_TEXT、選択肢は delegate_option_names(choices) の順で、NONE_OPTION の説明は
-    NONE_OPTION_DESCRIPTION、行動の説明は DelegateChoice.description、RETURN_CONTROL_OPTION の説明は
-    RETURN_CONTROL_OPTION_DESCRIPTION。choices が空なら ValueError。
+    none_description、行動の説明は DelegateChoice.description、RETURN_CONTROL_OPTION の説明は
+    RETURN_CONTROL_OPTION_DESCRIPTION。
     """
-    if not choices:
-        raise ValueError("delegate choices must not be empty")
     options = (
-        Choice(NONE_OPTION, NONE_OPTION_DESCRIPTION),
+        Choice(NONE_OPTION, none_description),
         *(Choice(choice.name, choice.description) for choice in choices),
         Choice(RETURN_CONTROL_OPTION, RETURN_CONTROL_OPTION_DESCRIPTION),
     )

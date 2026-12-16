@@ -284,7 +284,11 @@ def describe_decision_error(error: DecisionError | None) -> str:
     """前の JSON の誤りを文にする。None なら NONE_TEXT、そうでなければ説明ごとに `- <説明>` の行。"""
     if error is None:
         return NONE_TEXT
-    return "\n".join(f"- {message}" for message in error.messages)
+    problems = "\n".join(f"- {message}" for message in error.messages)
+    return (
+        f"{problems}\n前回の判断は適用されていません。最新の画面を確認し、"
+        "指摘された箇所を直した判断全体を、最後の ```json ブロックに書いてください。"
+    )
 
 
 def describe_skipped_skills(skipped: Sequence[SkippedGameSkill]) -> str:
@@ -361,13 +365,14 @@ def describe_monitor(monitor: MonitorCreate | None) -> str:
 
 
 def describe_delegation(status: DelegationStatus) -> str:
-    """委任の状況 status を、次の 7 行の文にする (改行でつなぐ):
+    """委任の状況 status を改行でつないで返す:
 
         委任中: はい                                         (委任中でなければ `委任中: いいえ`)
         委任を始めた時刻: <format_frame_label(started_t)>       (started_t が None なら NONE_TEXT)
         タスク: <values.tasks の JSON の配列>                   (values が None なら NONE_TEXT。以下の 2 行も同じ)
         注意事項: <values.cautions の JSON の配列>
         行動: <values.choices を [{"name": 名前, "description": 説明}, ...] にした JSON の配列>
+        待機条件 (none_description): <values.none_description> (values があるとき)
         Jev が直近に選んだ行動: <last_pick.name> (<format_frame_label(last_pick.t)>)   (last_pick が None なら NONE_TEXT)
         Jev が「操作を返す」を続けて選んだ回数: <return_streak>
     委任中でなければ、タスク・注意事項・行動は前の委任の値 (start で省いたキーに使う値) を書く。
@@ -394,11 +399,12 @@ def describe_delegation(status: DelegationStatus) -> str:
     if values is None:
         lines.append(f"行動: {NONE_TEXT}")
     else:
-        choices = [
-            {"name": choice.name, "description": choice.description}
-            for choice in values.choices
-        ]
+        choices = [choice.as_json() for choice in values.choices]
         lines.append(f"行動: {as_json(choices)}")
+        lines.append(f"待機条件 (none_description): {values.none_description}")
+        if values.conditions:
+            rules = {k: v.as_json() for k, v in values.conditions.items()}
+            lines.append(f"条件 (conditions): {as_json(rules)}")
     lines += [
         f"Jev が直近に選んだ行動: {last_pick}",
         f"Jev が「操作を返す」を続けて選んだ回数: {status.return_streak}",

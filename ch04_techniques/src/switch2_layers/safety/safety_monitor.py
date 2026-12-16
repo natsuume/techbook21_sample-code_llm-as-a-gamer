@@ -38,6 +38,7 @@ from switch2_layers.frames.image_encoding import (
 )
 from switch2_layers.run_clock import RunClock
 from switch2_layers.safety.safety_judge import (
+    UNSAFE_STREAK_TO_STOP,
     MonitorJudge,
     next_check_wait_s,
     start_stop_reason,
@@ -45,7 +46,11 @@ from switch2_layers.safety.safety_judge import (
     validate_system_screen_probabilities,
 )
 from switch2_layers.safety.safety_record import SafetyRecord, safety_row
-from switch2_layers.safety.safety_types import SafetyChecker, SafetyPhase
+from switch2_layers.safety.safety_types import (
+    SafetyChecker,
+    SafetyDetection,
+    SafetyPhase,
+)
 from switch2_layers.system_screen.screen_judgment import (
     SystemScreenJudgment,
     judge_system_screen,
@@ -153,6 +158,7 @@ class SafetyMonitorParts:
     on_start_passed    実行を始めるときの確かめで止まる条件に当たらなかったときに、1 回だけ呼ぶ関数
     on_system_screen   答えのあった確かめのたびに、照合の結果を受け取る関数 (run では LatestSystemScreen.update)。
                        失敗した確かめと、止める合図を見て抜けた確かめでは呼ばない
+    review_detection   画面検知時にユーザーの判断を待つ。True なら監視を再開する。
     """
 
     checker: SafetyChecker
@@ -162,6 +168,7 @@ class SafetyMonitorParts:
     on_stop: Callable[[str], None]
     on_start_passed: Callable[[], None]
     on_system_screen: Callable[[SystemScreenJudgment], None]
+    review_detection: Callable[[SafetyDetection], bool] | None = None
 
 
 class SafetyMonitor:
@@ -252,8 +259,29 @@ class SafetyMonitor:
             )
         reason = self._judge_result(phase, result.probabilities)
         if reason is not None:
-            parts.on_stop(reason)
-            return SafetyStepResult(SafetyStepOutcome.STOP, 0.0, row, reason)
+            reviewed = False
+            if result.probabilities is not None and parts.review_detection is not None:
+                detection = SafetyDetection(
+                    reason,
+                    frame.t,
+                    {
+                        k: v
+                        for k, v in result.probabilities.items()
+                        if v > self.settings.threshold
+                        and (
+                            phase is SafetyPhase.START
+                            or self._judge.streak(k) >= UNSAFE_STREAK_TO_STOP
+                        )
+                    },
+                    jpeg,
+                )
+                reviewed = parts.review_detection(detection)
+            if not reviewed:
+                parts.on_stop(reason)
+                return SafetyStepResult(SafetyStepOutcome.STOP, 0.0, row, reason)
+            self._judge = MonitorJudge(
+                self.settings.threshold, self.settings.max_errors
+            )
         if phase is SafetyPhase.START:
             self._start_passed = True
             parts.on_start_passed()

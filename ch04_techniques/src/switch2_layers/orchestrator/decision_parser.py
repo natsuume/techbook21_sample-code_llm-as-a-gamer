@@ -1,10 +1,7 @@
 """主ループの Claude Code の応答の本文から、最後の ```json のコードブロックを読み、Decision にする。I/O を持たない。
 
 コードブロック:
-    行頭の ```json (後ろに空白だけを許す) の行から、次の行頭の ``` (後ろに空白だけを許す) の行までの間の文字列。
-    本文に複数あれば、最後のものだけを読む。閉じていないブロックは数えない。改行は \\n か \\r\\n
-    最後の閉じたブロックより後に (閉じたブロックが無ければ本文のどこかに)、閉じていない ```json の開きの行があれば、
-    応答が途中で切れたとみなして誤りにする (前の閉じたブロックは読まない。古い案の指示を実行しないため)
+    response_json が最後の判断を取り出し、表記を補正する。応答の途中で切れた JSON や重複キーは誤り。
 JSON の形 (どのキーも省ける。どの object も、ここに無いキーがあれば誤り):
     {
       "actions": [<操作>, ...],
@@ -27,17 +24,19 @@ JSON の形 (どのキーも省ける。どの object も、ここに無いキ�
                 | {"action": "update", "tasks": [...], "cautions": [...], "choices": [...]}
                 | {"action": "stop"} | null
     }
+    両モードとも、macros が名前から操作列への表だけで、set と delete を含まなければ、macros.set として読む。
     行動:
         {"name": <マクロの名前>, "description": <文>}
     start と update の tasks・cautions・choices は、どれも省ける。start で省いたキーは前の委任 (DelegateContext.previous)
     の値で埋め、update で省いたキーは変えない (DelegateUpdate の None)。delegate の null は None (委任を変えない)。
+    none_description は start と update で指定できる。省略時は前の説明を引き継ぎ、初回は既定の説明を使う。
     委任中でも、委任を始める前でもない (DelegateContext.active が False) ときの update と stop は誤りにせず、そのまま
     DelegateUpdate・DelegateStop にする (JSON を書く間に委任が終わっていることがあるため。当てるかどうかは
     orchestrator_controller が決める)。update と stop の値の規則は、委任中かに依らず確かめる。
     delegate を渡さないとき (--mode orchestrator) は、最上位の delegate は知らないキーの誤り。渡したときは、最上位の
     monitor が知らないキーの誤り。
 誤りにするもの:
-    - コードブロックが無い、最後の閉じたブロックより後に閉じていない ```json の開きの行がある、JSON として読めない
+    - 判断候補が無い、表記を補正しても最後の候補を JSON として読めない
       (json.loads の NaN・Infinity・-Infinity と、1e999 のように float で無限大になる数は読めるが、下の秒数・スティックの
       規則で誤りになる)、最上位が object でない
     - object に知らないキーがある。値の型が違う (actions・buttons・cases・delete が配列でない、sticks・args・set が
@@ -62,7 +61,8 @@ JSON の形 (どのキーも省ける。どの object も、ここに無いキ�
       repeat が every・once のどちらでもない (repeat が無いときも誤り)
 委任の指示の誤り (delegate に DelegateContext を渡したとき):
     - delegate が object でも null でもない。action が無いか、start・update・stop のどれでもない。stop に action の
-      ほかのキーがある。start・update に action・tasks・cautions・choices のほかのキーがある
+      ほかのキーがある。start・update に action・tasks・cautions・choices・none_description のほかのキーがある。
+      none_description が文字列でないか、空か空白だけ
     - 委任中 (DelegateContext.active) に start を書いた (委任中でないときの update と stop は誤りにしない)
     - start で tasks・cautions・choices のどれかを省いたのに、前の委任 (DelegateContext.previous) が無い
     - tasks が配列でないか、要素が 1〜MAX_DELEGATE_TASKS 個でない。cautions が配列でないか、要素が
@@ -116,18 +116,15 @@ JSON の形 (どのキーも省ける。どの object も、ここに無いキ�
         委任中に、委任の行動のマクロを HOME を押す操作の列にする
                                              そのマクロの macros.set のパス (`macros.set.<名前>`)
         委任中の行動のマクロを消す            その名前のパス (`macros.delete[0]`)
-    コードブロックが無い・最後のブロックが閉じていない・JSON として読めない・最上位が object でないときは、パスを
+    判断候補が無い・JSON として読めない・最上位が object でないときは、パスを
     付けない文にする。読み取りの中で想定外の例外が出たときも、例外を外に出さず、UNEXPECTED_ERROR_MESSAGE に
     例外の説明を足した、パスを付けない文 1 つの誤りにする。
     説明の文は英語にする。
 """
 
-import json
 import logging
 import math
-import re
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
 
 from switch2_remote.controller_state import BUTTON_ORDER, DPAD_DIRECTIONS
 
@@ -136,6 +133,7 @@ from switch2_layers.error_text import describe_exception
 from switch2_layers.hardware.pad_output import MAX_HOLD_SECONDS
 from switch2_layers.orchestrator.action_executor import expand_actions
 from switch2_layers.orchestrator.decision_types import (
+    NONE_OPTION_DESCRIPTION,
     Action,
     Decision,
     DecisionError,
@@ -155,6 +153,8 @@ from switch2_layers.orchestrator.decision_types import (
     StickName,
     WaitAction,
 )
+from switch2_layers.orchestrator.delegate_adjustment import read_adjustment
+from switch2_layers.orchestrator.delegate_conditions import Condition, read_conditions
 from switch2_layers.orchestrator.delegate_questions import RESERVED_OPTION_NAMES
 from switch2_layers.orchestrator.json_values import (
     finite_float,
@@ -164,6 +164,10 @@ from switch2_layers.orchestrator.json_values import (
 from switch2_layers.orchestrator.procedures import (
     PROCEDURE_NAMES,
     procedure_argument_errors,
+)
+from switch2_layers.orchestrator.response_json import (
+    read_response_object,
+    split_response,
 )
 from switch2_layers.pad_action import sort_buttons
 
@@ -205,67 +209,28 @@ _MACROS_KEYS = ("set", "delete")
 _MONITOR_CREATE_KEYS = ("action", "name", "cases")
 _MONITOR_STOP_KEYS = ("action",)
 _CASE_KEYS = ("condition", "actions", "repeat")
-_DELEGATE_VALUE_KEYS = ("action", "tasks", "cautions", "choices")
-_DELEGATE_STOP_KEYS = ("action",)
-_DELEGATE_CHOICE_KEYS = ("name", "description")
-_STICK_AXES = ("x", "y")
-# コードブロックの開きの行と閉じの行 (行の末尾の \r は、行に分けるときに外す)
-_OPEN_FENCE = re.compile(r"```json[ \t]*")
-_CLOSE_FENCE = re.compile(r"```[ \t]*")
-
-NO_BLOCK_MESSAGE = "no ```json block in the response"
-UNCLOSED_BLOCK_MESSAGE = (
-    "the last ```json block is not closed (the response may be cut off)"
+_DELEGATE_VALUE_KEYS = (
+    "action",
+    "tasks",
+    "cautions",
+    "choices",
+    "none_description",
+    "conditions",
 )
-NOT_OBJECT_MESSAGE = "the JSON in the ```json block must be an object"
-UNEXPECTED_ERROR_MESSAGE = "unexpected error while reading the ```json block"
-
-
-@dataclass(frozen=True)
-class _ScannedBlocks:
-    """本文から見つけた ```json のブロック。
-
-    blocks          閉じたブロックの中身 (出てくる順)
-    unclosed_tail   最後の閉じたブロックより後に、閉じていない開きの行があれば True
-    """
-
-    blocks: tuple[str, ...]
-    unclosed_tail: bool
-
-
-def _scan_json_blocks(text: str) -> _ScannedBlocks:
-    """text を行に分けて、モジュールの docstring の「コードブロック」の規則で ```json のブロックを探す。"""
-    blocks: list[str] = []
-    content: list[str] | None = None
-    for raw_line in text.split("\n"):
-        line = raw_line.removesuffix("\r")
-        if content is None:
-            if _OPEN_FENCE.fullmatch(line):
-                content = []
-        elif _CLOSE_FENCE.fullmatch(line):
-            blocks.append("\n".join(content))
-            content = None
-        else:
-            content.append(line)
-    return _ScannedBlocks(blocks=tuple(blocks), unclosed_tail=content is not None)
+_DELEGATE_STOP_KEYS = ("action",)
+_DELEGATE_CHOICE_KEYS = ("name", "description", "adjust", "when", "execute_when")
+_STICK_AXES = ("x", "y")
+UNEXPECTED_ERROR_MESSAGE = "unexpected error while reading the decision"
 
 
 def find_last_json_block(text: str) -> str | None:
-    """text の最後の ```json のコードブロックの中身 (開きと閉じの行を除いた行) を返す。無ければ None。
-
-    ブロックの見つけ方はモジュールの docstring の「コードブロック」のとおり。最後の閉じたブロックより後の閉じていない
-    開きの行は、この関数では見ない (has_unclosed_json_block_at_end で確かめる)。
-    """
-    blocks = _scan_json_blocks(text).blocks
-    return blocks[-1] if blocks else None
+    """最後の閉じたブロックの中身を返す。"""
+    return split_response(text).last_closed_block
 
 
 def has_unclosed_json_block_at_end(text: str) -> bool:
-    """text の最後の閉じた ```json のブロックより後に (閉じたブロックが無ければ text のどこかに)、閉じていない
-    ```json の開きの行があれば True を返す。開きと閉じの行の見分け方は、モジュールの docstring の「コードブロック」の
-    とおり。
-    """
-    return _scan_json_blocks(text).unclosed_tail
+    """応答の最後の JSON ブロックに閉じ行がないかを返す。"""
+    return split_response(text).unclosed
 
 
 def parse_decision(
@@ -284,17 +249,10 @@ def parse_decision(
     誤りが 1 つでもあれば DecisionError を返し、Decision は返さない (操作・マクロ・監視・委任のどれも変えないため)。
     例外は出さない (どんな text でも Decision か DecisionError を返す)。
     """
-    scanned = _scan_json_blocks(text)
-    if scanned.unclosed_tail:
-        return DecisionError((UNCLOSED_BLOCK_MESSAGE,))
-    if not scanned.blocks:
-        return DecisionError((NO_BLOCK_MESSAGE,))
     try:
-        value = json.loads(scanned.blocks[-1])
-    except (ValueError, RecursionError) as error:
-        return DecisionError((f"the ```json block is not valid JSON: {error}",))
-    if not isinstance(value, dict):
-        return DecisionError((NOT_OBJECT_MESSAGE,))
+        value = read_response_object(text)
+    except (ValueError, TypeError, RecursionError) as error:
+        return DecisionError((f"invalid decision JSON: {error}",))
     reader = (
         _DecisionReader(frozenset(registered_macros))
         if delegate is None
@@ -331,7 +289,9 @@ class _DecisionReader:
         """value の allowed に無いキーを、`<prefix><キー>` のパスの誤りにする。"""
         for key in value:
             if key not in allowed:
-                self.error(f"{prefix}{key}", "unknown key")
+                self.error(
+                    f"{prefix}{key}", f"unknown key; allowed keys: {', '.join(allowed)}"
+                )
 
     def read(self, value: Mapping[str, object]) -> Decision:
         self.reject_unknown_keys(value, TOP_LEVEL_KEYS, "")
@@ -366,6 +326,17 @@ class _DecisionReader:
         if not isinstance(macros, dict):
             self.error("macros", "must be an object")
             return None, []
+        if (
+            macros
+            and macros.keys().isdisjoint(_MACROS_KEYS)
+            and all(
+                isinstance(actions, list)
+                or isinstance(actions, dict)
+                and "type" in actions
+                for actions in macros.values()
+            )
+        ):
+            return macros, []
         self.reject_unknown_keys(macros, _MACROS_KEYS, "macros.")
         set_value: dict[str, object] | None = None
         if "set" in macros:
@@ -389,6 +360,8 @@ class _DecisionReader:
     def read_actions(
         self, value: object, path: str, *, in_macro: bool
     ) -> tuple[Action, ...]:
+        if isinstance(value, dict) and "type" in value:
+            value = [value]
         if not isinstance(value, list):
             self.error(path, "must be an array of actions")
             return ()
@@ -447,6 +420,8 @@ class _DecisionReader:
         return PressAction(buttons=buttons, sticks=sticks, seconds=seconds)
 
     def read_buttons(self, value: object, path: str) -> tuple[str, ...]:
+        if isinstance(value, str):
+            value = [value]
         if not isinstance(value, list):
             self.error(path, "must be an array of button names")
             return ()
@@ -680,6 +655,24 @@ class _DelegateDecisionReader(_DecisionReader):
         delegate = self.read_delegate(value)
         if self.context.active:
             self.check_macros_of_the_delegation(value, delegate)
+        if isinstance(delegate, DelegateStart) or (
+            isinstance(delegate, DelegateUpdate) and delegate.choices is not None
+        ):
+            choices = delegate.choices
+        elif (
+            self.context.active
+            and self.context.previous
+            and not isinstance(delegate, DelegateStop)
+        ):
+            choices = self.context.previous.choices
+        else:
+            choices = ()
+        for choice in choices:
+            if choice.adjust is not None:
+                try:
+                    choice.adjust.target(self.macro_body(choice.name) or ())
+                except ValueError as error:
+                    self.error(f"delegate.choices.{choice.name}.adjust", str(error))
         return Decision(
             actions=actions,
             macros_set=dict(self.macros_set),
@@ -723,9 +716,45 @@ class _DelegateDecisionReader(_DecisionReader):
         tasks = self.read_texts(raw, "tasks", 1, MAX_DELEGATE_TASKS)
         cautions = self.read_texts(raw, "cautions", 0, MAX_DELEGATE_CAUTIONS)
         choices = self.read_choices(raw)
+        previous = self.context.previous
+        rules = previous.conditions if previous else {}
+        if "conditions" in raw:
+            try:
+                rules = read_conditions(raw["conditions"])
+            except (TypeError, ValueError) as error:
+                self.error("delegate.conditions", str(error))
+                return None
+        effective_choices = (
+            choices if choices is not None else (previous.choices if previous else ())
+        )
+        for choice in effective_choices:
+            for field, required in (
+                ("when", choice.when),
+                ("execute_when", choice.execute_when),
+            ):
+                for missing in sorted(required.keys() - rules.keys()):
+                    self.error(
+                        "delegate.choices",
+                        f"{choice.name}.{field}: unknown condition {missing!r}",
+                    )
+        none_description = None
+        if "none_description" in raw:
+            description = raw["none_description"]
+            if not isinstance(description, str) or not description.strip():
+                self.error("delegate.none_description", "must be a non-empty string")
+                return None
+            none_description = description
         if action == DELEGATE_UPDATE:
-            return DelegateUpdate(tasks=tasks, cautions=cautions, choices=choices)
-        return self.complete_start(raw, tasks, cautions, choices)
+            return DelegateUpdate(
+                tasks=tasks,
+                cautions=cautions,
+                choices=choices,
+                none_description=none_description,
+                conditions=rules if "conditions" in raw else None,
+            )
+        return self.complete_start(
+            raw, tasks, cautions, choices, none_description, rules
+        )
 
     def complete_start(
         self,
@@ -733,6 +762,8 @@ class _DelegateDecisionReader(_DecisionReader):
         tasks: tuple[str, ...] | None,
         cautions: tuple[str, ...] | None,
         choices: tuple[DelegateChoice, ...] | None,
+        none_description: str | None,
+        rules: Mapping[str, Condition],
     ) -> DelegateStart | None:
         """start の省いたキーを前の委任の値で埋める。前の委任が無いのに省いたキーは誤りにする。"""
         previous = self.context.previous
@@ -747,9 +778,17 @@ class _DelegateDecisionReader(_DecisionReader):
             tasks = previous.tasks if "tasks" not in raw else tasks
             cautions = previous.cautions if "cautions" not in raw else cautions
             choices = previous.choices if "choices" not in raw else choices
+            if none_description is None:
+                none_description = previous.none_description
         if tasks is None or cautions is None or choices is None:
             return None
-        return DelegateStart(tasks=tasks, cautions=cautions, choices=choices)
+        return DelegateStart(
+            tasks=tasks,
+            cautions=cautions,
+            choices=choices,
+            none_description=none_description or NONE_OPTION_DESCRIPTION,
+            conditions=rules,
+        )
 
     def check_choices_in_use(
         self, choices: tuple[DelegateChoice, ...], label: str
@@ -818,8 +857,31 @@ class _DelegateDecisionReader(_DecisionReader):
             elif not description.strip():
                 self.error(f"{item_path}.description", "must not be empty")
             if name is not None and isinstance(description, str):
-                choices.append(DelegateChoice(name=name, description=description))
+                adjust = None
+                if "adjust" in item:
+                    try:
+                        adjust = read_adjustment(item["adjust"])
+                    except (TypeError, ValueError) as error:
+                        self.error(f"{item_path}.adjust", str(error))
+                when = self.read_choice_conditions(item, item_path, "when")
+                execute_when = self.read_choice_conditions(
+                    item, item_path, "execute_when"
+                )
+                choices.append(
+                    DelegateChoice(name, description, adjust, when, execute_when)
+                )
         return tuple(choices)
+
+    def read_choice_conditions(
+        self, item: Mapping[str, object], path: str, field: str
+    ) -> dict[str, bool]:
+        required = item.get(field, {})
+        if isinstance(required, dict) and all(
+            type(v) is bool for v in required.values()
+        ):
+            return required
+        self.error(f"{path}.{field}", "must map condition names to booleans")
+        return {}
 
     def read_choice_name(
         self, item: Mapping[str, object], item_path: str, seen: set[str]
