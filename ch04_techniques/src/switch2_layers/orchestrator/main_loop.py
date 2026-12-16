@@ -30,10 +30,10 @@ turn_input が委任の節を置く)。委任中に主ループの actions を�
 import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from switch2_layers.error_text import describe_exception
 from switch2_layers.frames.latest_frames import LatestFrame, newest_frame_t
@@ -71,6 +71,7 @@ from switch2_layers.orchestrator.live_exhibit import (
     public_comment,
 )
 from switch2_layers.orchestrator.live_trial import LiveTrial
+from switch2_layers.orchestrator.main_agent_choice import MainAgentChoice
 from switch2_layers.orchestrator.main_loop_session import (
     AssistantText,
     AutoCompaction,
@@ -129,6 +130,9 @@ from switch2_layers.records.run_log import (
 )
 from switch2_layers.run_clock import RunClock
 from switch2_layers.run_directory import RunPaths
+
+if TYPE_CHECKING:
+    from switch2_layers.orchestrator.orchestrator_assembly import MainLoopAgentParts
 
 # logging を設定しなければ、WARNING 以上は標準エラー出力に書かれる
 logger = logging.getLogger(__name__)
@@ -255,6 +259,9 @@ class OrchestratorMainLoopParts:
                            settings.rotate_tokens から claude_main_loop_session.ClaudeMainLoopSessionFactory を作って使う
     skills_dir             本体の操作のスキルとゲームの内容のスキルの写し先。None なら paths.claude_skills_dir
                            (.claude/skills/)。主ループの Codex では実行ディレクトリーの .agents/skills/ を渡す
+    select_agent           ライブモニターで選ばれているエージェントの設定から、instructions・session_factory・skills_dir・
+                           frames_guide_text を作る関数。セッションを始めるたびに呼び、上の 4 つを置き換える
+                           (None か、ライブモニターの試行でなければ置き換えない)
     frames_guide_text      入力の「## 古いフレーム」の節の本文 (既定 turn_input.FRAMES_GUIDE_TEXT。主ループの Codex では
                            codex_instructions.CODEX_FRAMES_GUIDE_TEXT を渡す)
     claude・start_process・signal_process_group・environ・instructions は、session_factory が None のときに、Claude Code の
@@ -279,6 +286,7 @@ class OrchestratorMainLoopParts:
     skills_dir: Path | None = None
     frames_guide_text: str = FRAMES_GUIDE_TEXT
     live: LiveTrial | None = None
+    select_agent: Callable[[MainAgentChoice], "MainLoopAgentParts"] | None = None
 
 
 def _extract_live_explanation(text: str) -> str:
@@ -364,6 +372,7 @@ class _OpenSession:
     completed_turns: int = 0
     previous_sent_t: float | None = None
     opening_sent: bool = False
+    agent: MainAgentChoice | None = None
     decision_model: DecisionModelKind = DecisionModelKind.JEV
     adjustments_enabled: bool = False
     condition_modes: tuple[bool, bool] = (False, False)
@@ -443,7 +452,7 @@ class OrchestratorMainLoop:
                入力に添える画像は、待ち終えた後に latest_frames を呼び直して選ぶ (待ちを通したフレームも入る)。
                actions が空の Decision と、JSON の誤り (DecisionError) のときは待たない (待ち始めた時刻は、次の入力を
                作った時刻と同じ)。引き継ぎの依頼も次の入力なので、同じく待ってから送る。
-               使用量が rotate_tokens を超えると、非同期方式では旧セッションを AsyncHandoffs に引き渡して
+               使用量が rotate_tokens を超えるか、ライブモニターで選ばれているエージェントの設定が変わると、非同期方式では旧セッションを AsyncHandoffs に引き渡して
                次のセッションを始める。以下の引き継ぎターンの処理は同期方式で使う。
                同期方式でしきい値を超えていれば、orchestrator_instructions.
                handoff_request_text() のテキストだけの入力 (画像を付けず、take_events も呼ばない。出来事は次の
@@ -645,7 +654,7 @@ class OrchestratorMainLoop:
                     return False
             if live:
                 live.finish_main_turn()
-            if session.usage_tokens > self.settings.rotate_tokens and not (
+            if self._should_rotate(session) and not (
                 live and live.close_game_requested.is_set()
             ):
                 if self._handoffs is not None:
@@ -672,6 +681,7 @@ class OrchestratorMainLoop:
 
     def _start_session(self) -> _OpenSession | None:
         """セッションの流れの 1 (始める)。起動できなければ終了の行を書いて None を返す。"""
+        agent = self._select_agent()
         parts = self.parts
         paths = parts.paths
         self._session_number += 1
@@ -695,15 +705,60 @@ class OrchestratorMainLoop:
                 error=describe_exception(error),
             )
             return None
-        session = _OpenSession(number=number, stream=stream)
+        session = _OpenSession(number=number, stream=stream, agent=agent)
         self._open = session
         self._records.write_session(
             session_start_row(parts.clock.now(), number, paths.relative(stream_path))
         )
-        parts.run_log.write(EVENT_ORCHESTRATOR_SESSION_START, session=number)
+        parts.run_log.write(
+            EVENT_ORCHESTRATOR_SESSION_START,
+            session=number,
+            **({"agent": agent.label} if agent is not None else {}),
+        )
         if parts.live is not None:
-            parts.live.update(session_number=number)
+            previous = parts.live.snapshot().main_agent
+            if agent is not None and previous is not None and previous != agent:
+                # 前のエージェントの判断と思考時間を、新しいエージェントの見出しの下に出さない
+                parts.live.update(message="", main_last_thinking_seconds=None)
+            parts.live.update(session_number=number, main_agent=agent)
         return session
+
+    def _select_agent(self) -> MainAgentChoice | None:
+        """ライブモニターで選ばれているエージェントを返し、parts のエージェントごとの部品をそのものに替える。
+
+        ライブモニターの試行でなければ、parts を変えずに None を返す。
+        """
+        live, select = self.parts.live, self.parts.select_agent
+        if live is None or select is None or live.main_agent is None:
+            return None
+        choice = live.main_agent
+        agent_parts = select(choice)
+        self.parts = replace(
+            self.parts,
+            instructions=agent_parts.instructions,
+            session_factory=agent_parts.session_factory,
+            skills_dir=agent_parts.skills_dir,
+            frames_guide_text=agent_parts.frames_guide_text,
+        )
+        return choice
+
+    def _should_rotate(self, session: _OpenSession) -> bool:
+        """使用量がしきい値を超えたか、選ばれているエージェントの設定がセッションを始めたときから変わったなら True。
+
+        設定の変更による交代は、前の交代の引き継ぎを書き終えるまで待つ (エージェントとモデルを続けて変えたときに、
+        書きかけの引き継ぎを捨てないため)。
+        """
+        if session.usage_tokens > self.settings.rotate_tokens:
+            return True
+        if self._handoffs is not None and self._handoffs.writing:
+            return False
+        live = self.parts.live
+        return (
+            live is not None
+            and live.main_agent is not None
+            and session.agent is not None
+            and live.main_agent.label != session.agent.label
+        )
 
     def _skills_dir(self) -> Path:
         """スキルの写し先 (parts.skills_dir。None なら paths.claude_skills_dir)。"""

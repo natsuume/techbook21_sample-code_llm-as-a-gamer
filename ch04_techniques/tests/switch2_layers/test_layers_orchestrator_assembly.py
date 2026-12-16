@@ -1,9 +1,13 @@
+import dataclasses
 from pathlib import Path
 
 import pytest
 
 from switch2_layers.buttons import ALL_BUTTONS
 from switch2_layers.hardware.pad_output import PadOutput
+from switch2_layers.orchestrator.claude_main_loop_session import (
+    ClaudeMainLoopSessionFactory,
+)
 from switch2_layers.orchestrator.codex_instructions import (
     CODEX_FRAMES_GUIDE_TEXT,
     codex_delegate_instructions,
@@ -12,14 +16,19 @@ from switch2_layers.orchestrator.codex_instructions import (
 from switch2_layers.orchestrator.codex_main_loop_session import (
     CodexMainLoopSessionFactory,
 )
+from switch2_layers.orchestrator.controller_check import CHECK_FORMAT_INSTRUCTION
+from switch2_layers.orchestrator.live_trial import LiveTrial
+from switch2_layers.orchestrator.main_agent_choice import MainAgentChoice
 from switch2_layers.orchestrator.orchestrator_assembly import (
     OrchestratorLoopParts,
     build_orchestrator_loops,
+    exhibit_agent_parts,
 )
 from switch2_layers.orchestrator.orchestrator_instructions import (
     delegate_instructions,
     orchestrator_instructions,
 )
+from switch2_layers.orchestrator.software_close import CLOSE_FORMAT_INSTRUCTION
 from switch2_layers.orchestrator.turn_input import FRAMES_GUIDE_TEXT
 from switch2_layers.records.run_log import RunLog
 from switch2_layers.run_clock import RunClock
@@ -116,3 +125,34 @@ def test_codex_agent_passes_the_codex_factory_skills_dir_and_texts(
     assert main_parts.instructions == instructions()
     assert main_parts.skills_dir == parts.paths.root / ".agents" / "skills"
     assert main_parts.frames_guide_text == CODEX_FRAMES_GUIDE_TEXT
+
+
+@pytest.mark.parametrize("fast", [True, False])
+def test_exhibit_agent_parts_of_codex_use_the_chosen_model_and_speed(tmp_path, fast):
+    parts = dataclasses.replace(loop_parts(tmp_path), live=LiveTrial())
+    choice = MainAgentChoice(AgentKind.CODEX, "gpt-6.1-terra", "high", fast)
+    agent = exhibit_agent_parts(parts, RunSettings(mode=RunMode.DELEGATE), choice)
+    factory = agent.session_factory
+    assert isinstance(factory, CodexMainLoopSessionFactory)
+    assert (factory.model, factory.effort) == ("gpt-6.1-terra", "high")
+    assert factory.fast is fast
+    assert agent.instructions.startswith(codex_delegate_instructions())
+    assert agent.skills_dir == parts.paths.root / ".agents" / "skills"
+
+
+def test_exhibit_agent_parts_of_claude_use_the_chosen_model(tmp_path):
+    parts = dataclasses.replace(loop_parts(tmp_path), live=LiveTrial())
+    settings = RunSettings(mode=RunMode.DELEGATE, agent=AgentKind.CODEX)
+    choice = MainAgentChoice(AgentKind.CLAUDE, "claude-sonnet-5-5", "high")
+    agent = exhibit_agent_parts(parts, settings, choice)
+    factory = agent.session_factory
+    assert isinstance(factory, ClaudeMainLoopSessionFactory)
+    assert (factory.claude.model, factory.claude.effort) == (
+        "claude-sonnet-5-5",
+        "high",
+    )
+    # 展示の確認と終了の答え方の指示は、Codex と同じものを付ける
+    for text in (CHECK_FORMAT_INSTRUCTION, CLOSE_FORMAT_INSTRUCTION):
+        assert text in agent.instructions
+    assert agent.skills_dir is None
+    assert agent.frames_guide_text == FRAMES_GUIDE_TEXT

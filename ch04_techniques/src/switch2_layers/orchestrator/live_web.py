@@ -10,6 +10,7 @@ import threading
 import time
 import webbrowser
 from collections.abc import Callable
+from dataclasses import replace
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +22,11 @@ from switch2_layers.frames.image_encoding import (
     shrink_to_width,
 )
 from switch2_layers.notes.note_reader import read_note_bytes
+from switch2_layers.orchestrator.claude_session_command import (
+    ORCHESTRATOR_EFFORT,
+    ORCHESTRATOR_MODEL,
+)
+from switch2_layers.orchestrator.codex_session_command import DEFAULT_CODEX_MODEL
 from switch2_layers.orchestrator.decision_model_switch import (
     DECISION_MODEL_LABELS,
     DecisionModelKind,
@@ -32,6 +38,11 @@ from switch2_layers.orchestrator.live_trial import (
     LiveTrial,
 )
 from switch2_layers.orchestrator.live_video import LiveVideo
+from switch2_layers.orchestrator.main_agent_choice import (
+    AgentKind,
+    MainAgentChoice,
+    exhibit_models,
+)
 from switch2_layers.orchestrator.turn_input import action_to_json
 
 Play = Callable[[str | None, LiveTrial], int]
@@ -42,6 +53,9 @@ STATIC = {
     "/monitor.css": ("monitor.css", "text/css; charset=utf-8"),
     "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
 }
+DEFAULT_MAIN_AGENT = MainAgentChoice(
+    AgentKind.CLAUDE, ORCHESTRATOR_MODEL, ORCHESTRATOR_EFFORT
+)
 logger = logging.getLogger(__name__)
 
 
@@ -49,6 +63,7 @@ class LiveMonitor:
     """試行番号は開始ごとに増やし、古いタブから届いた開始・終了を区別する。
 
     decision_models は API キーがある判断モデル (1 つ以上)。先頭を最初の選択にする。
+    main_agent は主ループのエージェントの最初の選択、codex_model は --codex-model の値。
     """
 
     def __init__(
@@ -58,6 +73,8 @@ class LiveMonitor:
         count_game_overs: bool,
         *,
         decision_models: tuple[DecisionModelKind, ...] = (DecisionModelKind.JEV,),
+        main_agent: MainAgentChoice = DEFAULT_MAIN_AGENT,
+        codex_model: str = DEFAULT_CODEX_MODEL,
     ):
         self.instruction = instruction or ""
         self.game_name = ""
@@ -67,6 +84,8 @@ class LiveMonitor:
         self.generation = 0
         self.decision_models = decision_models
         self.decision_model = decision_models[0]
+        self.main_agent = main_agent
+        self.main_agent_models = exhibit_models(codex_model)
         self.adjustments_enabled = False
         self.conditions_enabled = False
         self.execution_conditions_enabled = False
@@ -95,6 +114,7 @@ class LiveMonitor:
             lines.append(f"「{game_name}」をプレイしてください。")
         trial = LiveTrial(game_name, skip_controller_check=skip_controller_check)
         trial.set_decision_model(self.decision_model)
+        trial.main_agent = self.main_agent
         trial.adjustments.set(self.adjustments_enabled)
         trial.set_conditions(self.conditions_enabled)
         trial.set_conditions(self.execution_conditions_enabled, execution=True)
@@ -128,6 +148,22 @@ class LiveMonitor:
             self.decision_model = model
             if self.trial:
                 self.trial.set_decision_model(model)
+            return True
+
+    def set_main_agent(
+        self, generation: int, agent: AgentKind, model: str, fast: bool
+    ) -> bool:
+        """一覧に無いモデルなら ValueError。"""
+        if model not in self.main_agent_models[agent]:
+            raise ValueError(f"unknown model for {agent.value}: {model!r}")
+        with self.lock:
+            if self.closing or generation != self.generation:
+                return False
+            self.main_agent = replace(
+                self.main_agent, agent=agent, model=model, fast=fast
+            )
+            if self.trial:
+                self.trial.main_agent = self.main_agent
             return True
 
     def set_adjustments(self, generation: int, enabled: bool) -> bool:
@@ -292,11 +328,21 @@ class LiveMonitor:
                 else (0, [])
             )
             note = state.exhibit_note
+            running_agent = state.main_agent or self.main_agent
             return {
                 "generation": self.generation,
                 "decision_model": self.decision_model,
                 "decision_model_label": DECISION_MODEL_LABELS[self.decision_model],
                 "available_decision_models": self.decision_models,
+                "main_agent": {
+                    "agent": self.main_agent.agent,
+                    "model": self.main_agent.model,
+                    "fast": self.main_agent.fast,
+                },
+                "main_agent_models": self.main_agent_models,
+                # 見出しには、表示中の判断をしたセッションの設定を出す
+                "main_agent_label": running_agent.label,
+                "main_agent_pending": running_agent.label != self.main_agent.label,
                 "adjustments_enabled": self.adjustments_enabled,
                 "conditions_enabled": self.conditions_enabled,
                 "execution_conditions_enabled": self.execution_conditions_enabled,
@@ -623,6 +669,7 @@ class LiveHandler(BaseHTTPRequestHandler):
             "/api/stop",
             "/api/review",
             "/api/decision-model",
+            "/api/main-agent",
             "/api/adjustments",
             "/api/conditions",
             "/api/execution-conditions",
@@ -685,6 +732,13 @@ class LiveHandler(BaseHTTPRequestHandler):
             elif self.path == "/api/decision-model":
                 model = DecisionModelKind(data.get("model"))
                 ok = self.server.monitor.set_decision_model(generation, model)
+            elif self.path == "/api/main-agent":
+                model, fast = data.get("model"), data.get("fast")
+                if type(fast) is not bool:
+                    raise ValueError
+                ok = self.server.monitor.set_main_agent(
+                    generation, AgentKind(data.get("agent")), model, fast
+                )
             elif self.path in (
                 "/api/adjustments",
                 "/api/conditions",
@@ -722,20 +776,26 @@ def open_live_monitor(
     play: Play,
     count_game_overs: bool,
     *,
-    agent_label: str,
+    main_agent: MainAgentChoice = DEFAULT_MAIN_AGENT,
+    codex_model: str = DEFAULT_CODEX_MODEL,
     decision_models: tuple[DecisionModelKind, ...] = (DecisionModelKind.JEV,),
     adjustments_enabled: bool = False,
     conditions_enabled: bool = False,
     execution_conditions_enabled: bool = False,
 ) -> int:
     monitor = LiveMonitor(
-        instruction, play, count_game_overs, decision_models=decision_models
+        instruction,
+        play,
+        count_game_overs,
+        decision_models=decision_models,
+        main_agent=main_agent,
+        codex_model=codex_model,
     )
     monitor.adjustments_enabled = adjustments_enabled
     monitor.conditions_enabled = conditions_enabled
     monitor.execution_conditions_enabled = execution_conditions_enabled
     try:
-        server = LiveServer(monitor, agent_label)
+        server = LiveServer(monitor, main_agent.label)
     except OSError as error:
         logger.error("ローカルWebモニターを起動できません: %s", error)
         return 1

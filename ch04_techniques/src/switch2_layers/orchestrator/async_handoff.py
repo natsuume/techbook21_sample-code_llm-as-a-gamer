@@ -183,6 +183,11 @@ class AsyncHandoffs:
             + "\n"
         )
 
+    @property
+    def writing(self) -> bool:
+        """前のセッションが、まだ引き継ぎを書いているなら True。"""
+        return self._retired is not None and self._retired.job.thread.is_alive()
+
     def close(self) -> None:
         if self._retired is not None:
             self._retired.job.stop()

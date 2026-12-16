@@ -13,6 +13,7 @@
     codex_main_loop_session     その境界の Codex の実装 (codex app-server の起動・初期化・スレッドの開始・ターンの
                                 送受信。JSON-RPC の行から出来事への直し方は codex_messages)
 run --mode orchestrator と run --mode delegate の組み立て (app と cli が使う):
+    main_agent_choice           主ループのエージェントの種類と、ライブモニターで選ぶモデル・Fast モード
     orchestrator_assembly       主ループと OrchestratorController を作ってつなぎ、監視のループと委任のループのスレッドの
                                 本体を持つ (app.LayersApp が Orchestrator 型と委任型の start で使う)
     initial_instruction         人の初期指示を --instruction か --instruction-file から読む (cli が使う)

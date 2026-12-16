@@ -44,6 +44,7 @@ from switch2_layers.middle.system_screen_types import (
     SystemScreenInput,
 )
 from switch2_layers.orchestrator.decision_model_switch import DecisionModelKind
+from switch2_layers.orchestrator.main_agent_choice import AgentKind, MainAgentChoice
 from switch2_layers.progress.screen_progress import DEFAULT_PROGRESS_WINDOW_S
 from switch2_layers.progress.stuck_advice_trigger import (
     DEFAULT_STUCK_ADVICE_SECONDS,
@@ -2596,7 +2597,7 @@ def test_run_orchestrator_with_codex_passes_the_agent_to_app(monkeypatch):
                 "--orchestrator-effort",
                 "high",
             ],
-            "Codex · custom-model · effort high",
+            "Codex · custom-model · effort high · Fast",
         ),
     ],
 )
@@ -2611,11 +2612,18 @@ def test_live_view_opens_before_hardware_and_creates_a_fresh_run_for_each_start(
     recorded = stub_orchestrator_run(monkeypatch)
 
     def open_monitor(
-        instruction, play, count_game_overs, *, agent_label, decision_models
+        instruction,
+        play,
+        count_game_overs,
+        *,
+        main_agent,
+        codex_model,
+        decision_models,
     ):
         assert instruction == INSTRUCTION
         assert not count_game_overs
-        assert agent_label == expected_label
+        assert main_agent.label == expected_label
+        assert codex_model == ("custom-model" if agent_args else "gpt-6.2-sol")
         assert decision_models == (DecisionModelKind.JEV,)
         assert recorded.created == []
         for edited in ("最初の試行", "次の試行"):
@@ -2674,12 +2682,16 @@ def test_live_view_runs_delegation_and_safety_on_the_decisions_api_without_jev_k
         assert decision_models == (DecisionModelKind.DECISIONS,)
         trial = live_web.LiveTrial()
         trial.set_decision_model(DecisionModelKind.DECISIONS)
+        trial.main_agent = MainAgentChoice(AgentKind.CODEX, "gpt-6.1-terra", "medium")
         assert play("初期指示", trial) == 0
         return 0
 
     monkeypatch.setattr(live_web, "open_live_monitor", open_monitor)
     assert main([*DELEGATE, "--live-view"]) == 0
-    [(_, parts)] = recorded.created
+    [(settings, parts)] = recorded.created
+    # 起動引数は Claude Code でも、画面で選んだエージェントで始める
+    assert settings.agent is AgentKind.CODEX
+    assert settings.codex_model == "gpt-6.1-terra"
     assert recorded.clients == []
     for switch in (parts.monitor, parts.safety.client):
         assert list(switch.askers) == [DecisionModelKind.DECISIONS]

@@ -209,6 +209,12 @@ def test_thread_start_params():
     }
 
 
+def test_thread_start_params_without_fast_override_the_user_config():
+    # 省くと、ユーザーの ~/.codex/config.toml の service_tier が使われる
+    params = build_thread_start_params(ROOT, "gpt-6.2-sol", "指示", NATIVE, fast=False)
+    assert params["serviceTier"] == "default"
+
+
 def test_thread_start_params_reject_empty_instructions():
     with pytest.raises(ValueError):
         build_thread_start_params(ROOT, "gpt-6.2-sol", "", NATIVE)

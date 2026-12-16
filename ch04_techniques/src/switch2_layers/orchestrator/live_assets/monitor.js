@@ -28,13 +28,9 @@ const dialog = el("start-dialog");
 const notesDialog = el("notes-dialog");
 const safetyDialog = el("safety-dialog");
 const safetyLabels = { online: "オンライン機能", purchase: "ショップ・購入・課金", system_settings: "本体設定・データ管理" };
-const [harness, ...modelDetails] = el("main-agent").textContent.split(" · ");
-// jev は委任で操作を選ぶモデル。表示名は、選択中のモデルに合わせて applyModelName が替える。
-const ownerNames = { main: harness, jev: "Jev" };
-el("main-agent").textContent = harness;
-el("main-batch-name").textContent = harness;
-el("main-spec").textContent = modelDetails.join(" · ");
-el("main-agent").title = harness;
+// main は方針を決めるエージェント、jev は委任で操作を選ぶモデル。表示名は applyMainAgent と applyModelName が替える。
+const ownerNames = { main: "", jev: "Jev" };
+applyMainAgent(el("main-agent").textContent);
 let state = null;
 let connected = false;
 let pending = false;
@@ -77,10 +73,58 @@ function setText(id, value) {
   if (node.textContent !== value) node.textContent = value;
 }
 
+function applyNameWidths() {
+  // 長い名前が途中で切れないよう、名前の欄の幅と文字の大きさを替える (monitor.css)。
+  const isLong = name => name.length > 6;
+  document.body.classList.toggle("long-owner", Object.values(ownerNames).some(isLong));
+  for (const agent of ["main", "jev"]) {
+    document.querySelector("#" + agent + "-panel h2").classList.toggle("long-name", isLong(ownerNames[agent]));
+  }
+}
+
+function applyMainAgent(label) {
+  const [name, ...details] = label.split(" · ");
+  ownerNames.main = name;
+  setText("main-agent", name);
+  el("main-agent").title = name;
+  setText("main-batch-name", name);
+  setText("main-spec", details.join(" · "));
+  applyNameWidths();
+}
+
+function syncMainAgent() {
+  const agent = el("main-agent-kind");
+  const model = el("main-model");
+  const fast = el("main-fast");
+  agent.disabled = model.disabled = fast.disabled = !connected || pending || !state;
+  if (!state) return;
+  const chosen = state.main_agent;
+  const isCodex = chosen.agent === "codex";
+  if (!isCodex) fast.disabled = true;
+  if (!pending) {
+    if (model.dataset.agent !== chosen.agent) {
+      model.dataset.agent = chosen.agent;
+      model.replaceChildren(...state.main_agent_models[chosen.agent].map(name => new Option(name, name)));
+    }
+    if (agent.value !== chosen.agent) agent.value = chosen.agent;
+    if (model.value !== chosen.model) model.value = chosen.model;
+    fast.checked = isCodex && chosen.fast;
+  }
+  const active = ["running", "review", "stopping", "switching"].includes(state.phase);
+  let detail = "試行中の変更は、今のターンの後に引き継いで交代します";
+  if (state.main_agent_pending) detail = active ? "今のターンが終わったら交代します" : "次の試行から使います";
+  setText("main-agent-detail", detail + (isCodex ? "" : " · Fast モードは Codex だけで使えます"));
+}
+
+function chooseMainAgent(changes) {
+  command("main-agent", {...state.main_agent, ...changes});
+}
+
 function applyModelName(model, name) {
   document.body.dataset.decisionModel = model;
   if (ownerNames.jev === name) return;
   ownerNames.jev = name;
+  applyNameWidths();
   for (const node of document.querySelectorAll("[data-model-text]")) {
     node.textContent = node.dataset.modelText.replace("{model}", name);
   }
@@ -104,6 +148,7 @@ function syncDecisionModel() {
 
 function controls() {
   syncDecisionModel();
+  syncMainAgent();
   el("open-notes").disabled = !connected || !state?.generation;
   const active = ["running", "stopping", "switching", "review"].includes(state?.phase);
   for (const id of ["end-review", "continue-review"]) {
@@ -365,6 +410,7 @@ function render(next) {
   }
   state = next;
   applyModelName(next.decision_model, next.decision_model_label);
+  applyMainAgent(next.main_agent_label);
   applyLayout();
   syncPreview();
   if (dialog.open && formAction === "switch" && next.phase !== "running") dialog.close();
@@ -461,6 +507,8 @@ async function command(action, decision) {
       body.enabled = decision;
     } else if (action === "decision-model") {
       body.model = decision;
+    } else if (action === "main-agent") {
+      Object.assign(body, decision);
     } else if (action === "review") {
       body.alert_id = state.safety_alert.id;
       body.decision = decision;
@@ -699,6 +747,12 @@ el("start-form").addEventListener("submit", (event) => {
 });
 el("stop").addEventListener("click", () => command("stop"));
 el("decision-model").addEventListener("change", event => command("decision-model", event.target.value));
+el("main-agent-kind").addEventListener("change", event => {
+  const agent = event.target.value;
+  chooseMainAgent({agent, model: state.main_agent_models[agent][0]});
+});
+el("main-model").addEventListener("change", event => chooseMainAgent({model: event.target.value}));
+el("main-fast").addEventListener("change", event => chooseMainAgent({fast: event.target.checked}));
 el("adjustments").addEventListener("change", event => command("adjustments", event.target.checked));
 el("conditions").addEventListener("change", event => command("conditions", event.target.checked));
 el("execution-conditions").addEventListener("change", event => command("execution-conditions", event.target.checked));

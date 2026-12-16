@@ -8,16 +8,20 @@ app.LayersApp が Orchestrator 型と委任型の start で使う。共有の部
 スレッドの起動と止まる理由の決め方は app が行う (このモジュールは app を import しない)。
 """
 
+import functools
 import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from switch2_layers.error_text import describe_exception
 from switch2_layers.frames.frame_buffer import CapturedFrame
 from switch2_layers.frames.latest_frames import LatestFrame
 from switch2_layers.hardware.pad_output import PadOutput
+from switch2_layers.orchestrator.claude_main_loop_session import (
+    ClaudeMainLoopSessionFactory,
+)
 from switch2_layers.orchestrator.claude_session_command import ClaudeSessionOptions
 from switch2_layers.orchestrator.claude_stream_session import StreamProcessStarter
 from switch2_layers.orchestrator.codex_instructions import (
@@ -38,6 +42,7 @@ from switch2_layers.orchestrator.delegate_adjustment import (
 from switch2_layers.orchestrator.delegate_conditions import condition_instructions
 from switch2_layers.orchestrator.delegate_loop import DelegateSettings
 from switch2_layers.orchestrator.live_trial import LiveTrial
+from switch2_layers.orchestrator.main_agent_choice import MainAgentChoice
 from switch2_layers.orchestrator.main_loop import (
     DecisionParser,
     OrchestratorMainLoop,
@@ -169,9 +174,12 @@ class MainLoopAgentParts:
 
 
 def codex_agent_parts(
-    parts: OrchestratorLoopParts, settings: RunSettings, delegate: bool
+    parts: OrchestratorLoopParts,
+    settings: RunSettings,
+    delegate: bool,
+    fast: bool = True,
 ) -> MainLoopAgentParts:
-    """--agent codex の主ループの部品を返す。
+    """--agent codex の主ループの部品を返す。fast は Codex の Fast モードで動かすか。
 
     instructions        delegate なら codex_instructions.codex_delegate_instructions()、そうでなければ
                         codex_orchestrator_instructions()
@@ -207,9 +215,37 @@ def codex_agent_parts(
             environ=parts.environ,
             start_process=parts.start_process,
             signal_process_group=parts.signal_process_group,
+            fast=fast,
         ),
         skills_dir=codex_skills_dir(parts.paths),
         frames_guide_text=CODEX_FRAMES_GUIDE_TEXT,
+    )
+
+
+def exhibit_agent_parts(
+    parts: OrchestratorLoopParts, settings: RunSettings, choice: MainAgentChoice
+) -> MainLoopAgentParts:
+    """ライブモニターで選ばれているエージェントの設定 choice で動かす、委任型の主ループの部品を返す。"""
+    if choice.agent is AgentKind.CODEX:
+        codex_settings = replace(
+            settings, codex_model=choice.model, orchestrator_effort=choice.effort
+        )
+        return codex_agent_parts(parts, codex_settings, delegate=True, fast=choice.fast)
+    instructions = (
+        delegate_instructions() + CHECK_FORMAT_INSTRUCTION + CLOSE_FORMAT_INSTRUCTION
+    )
+    return MainLoopAgentParts(
+        instructions=instructions,
+        session_factory=ClaudeMainLoopSessionFactory(
+            paths=parts.paths,
+            instructions=instructions,
+            claude=ClaudeSessionOptions(model=choice.model, effort=choice.effort),
+            rotate_tokens=settings.rotate_tokens,
+            clock=parts.clock.now,
+            environ=parts.environ,
+            start_process=parts.start_process,
+            signal_process_group=parts.signal_process_group,
+        ),
     )
 
 
@@ -321,6 +357,7 @@ def build_orchestrator_loops(
             skills_dir=agent_parts.skills_dir,
             frames_guide_text=agent_parts.frames_guide_text,
             live=parts.live,
+            select_agent=functools.partial(exhibit_agent_parts, parts, settings),
         ),
         OrchestratorMainLoopSettings(
             rotate_tokens=settings.rotate_tokens,

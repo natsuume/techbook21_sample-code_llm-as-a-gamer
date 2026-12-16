@@ -58,7 +58,7 @@ button:enabled:hover, #theme:hover { border-color: var(--muted); }
 #theme option { color: CanvasText; background: Canvas; }
 header > button { padding: .2em .65em; border-color: #58677e; background: #303c50; color: #fff; font-size: .9rem; }
 #exhibit-tools { position: fixed; inset: 3rem .55rem auto auto; top: anchor(bottom); margin: .2rem 0 0; padding: .65rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--panel); color: CanvasText; box-shadow: 0 8px 28px #10192a33; }
-#exhibit-tools:popover-open { display: grid; width: min(34rem, calc(100vw - 1.1rem)); grid-template-columns: auto auto; gap: .4rem; align-items: center; }
+#exhibit-tools:popover-open { display: grid; max-height: calc(100dvh - 4rem); overflow-y: auto; width: min(37rem, calc(100vw - 1.1rem)); grid-template-columns: auto auto; gap: .4rem; align-items: center; }
 #exhibit-tools button { grid-column: 1 / -1; }
 button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
@@ -191,13 +191,13 @@ textarea { resize: vertical; }
 .row-model { display: none; margin-right: .45em; padding: .05em .42em; border-radius: .25em; background: var(--well); color: var(--muted); font-size: .86rem; }
 body[data-decision-model="jev"] [data-model="decisions"] .row-model,
 body[data-decision-model="decisions"] [data-model="jev"] .row-model { display: inline-block; }
-/* 「Decisions API」は「Jev」より長いため、名前の欄を広げて文字を小さくし、途中で切れないようにする。 */
-body[data-decision-model="decisions"] { --owner-width: clamp(12.5rem, 16vw, 14.5rem); }
-body[data-decision-model="decisions"] #owner-name { font-size: 1.05rem; }
-body[data-decision-model="decisions"] #jev-panel h2 { font-size: clamp(1rem, 3.3cqi, 1.5rem); }
+/* 「Decisions API」と「Claude Code」は長いため、名前の欄を広げて文字を小さくし、途中で切れないようにする。 */
+body.long-owner { --owner-width: clamp(12.5rem, 16vw, 14.5rem); }
+body.long-owner #owner-name { font-size: 1.05rem; }
+.agent-id h2.long-name { font-size: clamp(1rem, 3.3cqi, 1.5rem); }
 @media (max-width: 800px) {
   :root { --owner-width: clamp(7rem, 27vw, 10rem); }
-  body[data-decision-model="decisions"] { --owner-width: 11.5rem; }
+  body.long-owner { --owner-width: 11.5rem; }
   header { height: 3.85rem; grid-template: "title title title tools" 1fr "owner session detail detail" 1fr / var(--owner-width) 5rem minmax(0, 1fr) auto; gap: 0 .3rem; }
   header > button { line-height: 1.1; }
   #control-owner { gap: .2rem; padding-inline: .25rem; }
@@ -220,7 +220,9 @@ body[data-decision-model="decisions"] #jev-panel h2 { font-size: clamp(1rem, 3.3
 }
 body:not([data-layout="direct"]) .direct-view,
 body[data-layout="direct"] .delegate-view { display: none; }
-#layout-detail, #decision-model-detail { grid-column: 1 / -1; color: var(--muted); }
+#layout-detail, #decision-model-detail, #main-agent-detail { grid-column: 1 / -1; color: var(--muted); }
+/* 案内文が 2 行になっても、下の項目を動かさない。 */
+#main-agent-detail { min-height: 2lh; }
 .direct-briefing { grid-template: minmax(0, 3fr) minmax(0, 2fr) / minmax(0, 1fr); }
 .direct-briefing h3::before { background: var(--main-frame); }
 .direct-briefing .brief-scroll > div { padding-block: .32em; box-shadow: inset 0 -1px var(--rule); }
