@@ -43,6 +43,7 @@ from switch2_layers.middle.system_screen_types import (
     SystemGoal,
     SystemScreenInput,
 )
+from switch2_layers.orchestrator.decision_model_switch import DecisionModelKind
 from switch2_layers.progress.screen_progress import DEFAULT_PROGRESS_WINDOW_S
 from switch2_layers.progress.stuck_advice_trigger import (
     DEFAULT_STUCK_ADVICE_SECONDS,
@@ -2609,10 +2610,13 @@ def test_live_view_opens_before_hardware_and_creates_a_fresh_run_for_each_start(
     monkeypatch.setenv("TYPESAFE_API_KEY", "ts-test")
     recorded = stub_orchestrator_run(monkeypatch)
 
-    def open_monitor(instruction, play, count_game_overs, *, agent_label):
+    def open_monitor(
+        instruction, play, count_game_overs, *, agent_label, decision_models
+    ):
         assert instruction == INSTRUCTION
         assert not count_game_overs
         assert agent_label == expected_label
+        assert decision_models == (DecisionModelKind.JEV,)
         assert recorded.created == []
         for edited in ("最初の試行", "次の試行"):
             trial = live_web.LiveTrial()
@@ -2648,6 +2652,40 @@ def test_live_view_requires_delegate_mode(base, capsys):
     assert "--live-view requires --mode delegate" in capsys.readouterr().err
 
 
+def test_live_view_needs_the_api_key_of_at_least_one_decision_model(
+    no_hardware, monkeypatch, capsys
+):
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    assert main([*DELEGATE, "--live-view", "--safety", "fake"]) == 2
+    err = capsys.readouterr().err
+    assert "TYPESAFE_API_KEY" in err and "OPENAI_API_KEY" in err
+
+
+def test_live_view_runs_delegation_and_safety_on_the_decisions_api_without_jev_key(
+    monkeypatch,
+):
+    from switch2_layers.orchestrator import live_web
+
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    recorded = stub_orchestrator_run(monkeypatch)
+
+    def open_monitor(_instruction, play, count_game_overs, *, decision_models, **_):
+        assert decision_models == (DecisionModelKind.DECISIONS,)
+        trial = live_web.LiveTrial()
+        trial.set_decision_model(DecisionModelKind.DECISIONS)
+        assert play("初期指示", trial) == 0
+        return 0
+
+    monkeypatch.setattr(live_web, "open_live_monitor", open_monitor)
+    assert main([*DELEGATE, "--live-view"]) == 0
+    [(_, parts)] = recorded.created
+    assert recorded.clients == []
+    for switch in (parts.monitor, parts.safety.client):
+        assert list(switch.askers) == [DecisionModelKind.DECISIONS]
+        assert switch.selected() is DecisionModelKind.DECISIONS
+
+
 def test_live_view_early_stop_sets_interrupted_reason_without_starting_capture(
     monkeypatch,
 ):
@@ -2663,7 +2701,7 @@ def test_live_view_early_stop_sets_interrupted_reason_without_starting_capture(
 
     monkeypatch.setattr(cli, "Capture", fail_if_capture_started)
 
-    def open_monitor(_instruction, play, count_game_overs, *, agent_label):
+    def open_monitor(_instruction, play, count_game_overs, **_):
         trial = live_web.LiveTrial()
         trial.stop_requested.set()
         assert play("初期指示", trial) == 0

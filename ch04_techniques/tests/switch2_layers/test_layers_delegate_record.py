@@ -1,6 +1,7 @@
 """orchestrator/delegate.jsonl の 1 行の形と書き込み (orchestrator.delegate_record)。"""
 
 import json
+from dataclasses import replace
 
 from switch2_layers.orchestrator.delegate_record import (
     DelegateLog,
@@ -60,6 +61,11 @@ def test_delegate_row_has_the_keys_of_the_record_in_order():
     }
     # 確率は選択肢の順のまま
     assert list(row["probabilities"]) == ["none", "attack", "move_up", "return_control"]
+
+
+def test_delegate_row_has_the_decision_model_only_when_it_is_known():
+    assert delegate_row(replace(STARTED, model="decisions"))["model"] == "decisions"
+    assert "model" not in delegate_row(STARTED)
 
 
 def test_delegate_row_of_a_failed_request_has_the_error_and_no_probabilities():

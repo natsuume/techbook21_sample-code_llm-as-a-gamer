@@ -32,6 +32,7 @@ from switch2_remote.controller_state import (
 from switch2_layers.frames.frame_buffer import CapturedFrame
 from switch2_layers.frames.latest_frames import LatestFrame
 from switch2_layers.hardware.pad_output import TAP_PRESS_S, TAP_RELEASE_GAP_S, PadOutput
+from switch2_layers.orchestrator.decision_model_switch import DecisionModelKind
 from switch2_layers.orchestrator.decision_types import (
     Action,
     Decision,
@@ -2959,6 +2960,34 @@ def test_obsolete_adjustment_answer_cannot_press_a_button(
     wait_delegate_rows(h, 2)
     assert delegate_rows(h)[1]["handling"] == "ignored"
     assert not h.sender.release_times("X") and not h.sender.pressed_now()
+
+
+@pytest.mark.parametrize("adjusting", [False, True])
+def test_answer_requested_before_a_decision_model_switch_is_ignored(
+    tmp_path, cleanups, adjusting
+):
+    live = LiveTrial()
+    live.adjustments.set(adjusting)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    h.controller.apply(adjustable_guard())
+    old = h.wait_request(1)
+    if adjusting:
+        h.jev.respond(answer(old, guard=1))
+        old = h.wait_request(2)
+    live.set_decision_model(DecisionModelKind.DECISIONS)
+    h.jev.respond(answer(old, v1=1) if adjusting else answer(old, guard=1))
+    rows = 2 if adjusting else 1
+    wait_delegate_rows(h, rows)
+    ignored = delegate_rows(h)[-1]
+    assert ignored["handling"] == "ignored" and ignored["model"] == "jev"
+    assert not h.sender.pressed_now()
+
+    live.adjustments.set(False)
+    h.set_time(0.201)
+    h.jev.respond(answer(h.wait_request(rows + 1), guard=1))
+    h.wait_pressed({"B"})
+    wait_delegate_rows(h, rows + 1)
+    assert delegate_rows(h)[-1]["model"] == "decisions"
 
 
 def test_adjustment_failure_returns_control_at_existing_error_limit(tmp_path, cleanups):

@@ -36,7 +36,7 @@ import math
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TypeGuard
+from typing import Protocol, TypeGuard
 
 import httpx
 from switch2_remote.error_message import describe_error
@@ -104,6 +104,23 @@ class JevAnswers:
     nouls: Mapping[str, float]
     boxes: Mapping[str, JevBox | None]
     usage: object | None = None
+
+
+class ClosableAsker(Protocol):
+    """要求の送り先。JevClient のほか、surface.decisions_client.DecisionsClient なども同じ形で使う。"""
+
+    def ask(
+        self,
+        state: Mapping[str, object],
+        questions: Sequence[SurfaceQuestion],
+        images: Sequence[JevImage],
+    ) -> JevAnswers:
+        """要求を 1 回送り、答えを返す。失敗したら JevError。"""
+        ...
+
+    def close(self) -> None:
+        """後片付けをする。2 回呼んでもよい。"""
+        ...
 
 
 def new_asset_reference() -> str:

@@ -41,6 +41,10 @@ from switch2_layers.middle.system_screen_middle import (
     FAKE_DONE_OUTPUT,
     FakeSystemScreenMiddle,
 )
+from switch2_layers.orchestrator.decision_model_switch import (
+    DecisionModelKind,
+    decision_model_change_text,
+)
 from switch2_layers.orchestrator.live_trial import LiveTrial
 from switch2_layers.orchestrator.main_loop import (
     decision_failure_reason,
@@ -1346,6 +1350,37 @@ def test_live_trial_observes_applied_updates_and_real_jev_input_and_stops(tmp_pa
         image.jpeg for image in jev.images
     ]
     assert_stopped_without_phases(root, REASON_INTERRUPTED)
+
+
+def test_main_loop_is_told_once_per_decision_model_switch(tmp_path):
+    live = LiveTrial()
+    live.update(usb_1p_confirmed=True)
+    live.set_decision_model(DecisionModelKind.DECISIONS)
+    claude = RepeatingClaude([WAIT_REPLY])
+    parts = orchestrator_parts(tmp_path, FakeSender(), claude)
+
+    def switch_back_then_stop():
+        turns = len(claude.first_inputs())
+        if turns >= 3:
+            live.set_decision_model(DecisionModelKind.JEV)
+        return turns >= 6
+
+    run_orchestrator(
+        delegate_settings(tmp_path),
+        dataclasses.replace(parts, live=live),
+        switch_back_then_stop,
+    )
+    inputs = [input_text(message) for message in claude.first_inputs()]
+    told = {
+        model: [
+            number
+            for number, text in enumerate(inputs)
+            if decision_model_change_text(model) in text
+        ]
+        for model in DecisionModelKind
+    }
+    assert told[DecisionModelKind.DECISIONS] == [0]
+    assert len(told[DecisionModelKind.JEV]) == 1
 
 
 def test_switch_preempts_play_and_closes_software_before_stopping(tmp_path):
