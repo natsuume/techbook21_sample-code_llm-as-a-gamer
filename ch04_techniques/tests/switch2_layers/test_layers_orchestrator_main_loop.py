@@ -2925,6 +2925,38 @@ def test_async_handoff_failures_preserve_notes_and_play(tmp_path, events, outcom
     ] == [outcome]
 
 
+def live_controller():
+    class LiveController(FakeController):
+        def apply(self, decision, **_):
+            super().apply(decision)
+            return True
+
+    return LiveController()
+
+
+def make_exhibit_harness(tmp_path, live, factories):
+    """live で選ばれている設定ごとに、factories のセッションを使う主ループを作る。"""
+
+    def select_agent(choice):
+        return MainLoopAgentParts(
+            instructions=choice.label,
+            session_factory=factories[choice],
+            skills_dir=tmp_path / choice.agent.value,
+        )
+
+    harness = make_harness(
+        tmp_path,
+        FakeClaude(),
+        controller=live_controller(),
+        initial_instruction="城に向かう",
+    )
+    harness.loop = OrchestratorMainLoop(
+        dataclasses.replace(harness.loop.parts, live=live, select_agent=select_agent),
+        harness.loop.settings,
+    )
+    return harness
+
+
 def test_choosing_another_agent_hands_over_to_its_session_after_the_turn(tmp_path):
     codex = MainAgentChoice(AgentKind.CODEX, "gpt-6.2-sol", "medium")
     claude = MainAgentChoice(AgentKind.CLAUDE, "claude-opus-5-5", "medium")
@@ -2935,40 +2967,21 @@ def test_choosing_another_agent_hands_over_to_its_session_after_the_turn(tmp_pat
         codex: FakeSessionFactory([[[], []]]),
         claude: FakeSessionFactory([[[], []]]),
     }
-
-    def select_agent(choice):
-        return MainLoopAgentParts(
-            instructions=choice.label,
-            session_factory=factories[choice],
-            skills_dir=tmp_path / choice.agent.value,
-        )
-
-    class LiveController(FakeController):
-        def apply(self, decision, **_):
-            super().apply(decision)
-            return True
-
-    harness = make_harness(
-        tmp_path,
-        FakeClaude(),
-        controller=LiveController(),
-        initial_instruction="城に向かう",
-    )
-    harness.loop = OrchestratorMainLoop(
-        dataclasses.replace(harness.loop.parts, live=live, select_agent=select_agent),
-        harness.loop.settings,
-    )
+    harness = make_exhibit_harness(tmp_path, live, factories)
     harness.start()
     try:
         assert wait_until(lambda: len(factories[codex].sent(0)) == 1)
         assert live.snapshot().main_agent is codex
+        live.update(message="Codex の判断")
         live.main_agent = claude
         assert not factories[claude].sessions  # ターンの途中では交代しない
         deliver(factories[codex].sessions[0], reply_events())
         assert wait_until(lambda: len(factories[claude].sent(0)) == 1)
         # 使用量がしきい値より小さくても、前のセッションに引き継ぎを書かせる
         assert wait_until(lambda: len(factories[codex].sent(0)) == 2)
-        assert live.snapshot().main_agent is claude
+        state = live.snapshot()
+        assert state.main_agent is claude
+        assert state.message == "" and state.main_last_thinking_seconds is None
         assert "城に向かう" in factories[claude].sent(0)[0].text
         assert harness.loop.parts.instructions == claude.label
         assert harness.loop.parts.skills_dir == tmp_path / "claude"
@@ -2984,6 +2997,44 @@ def test_choosing_another_agent_hands_over_to_its_session_after_the_turn(tmp_pat
         if row["event"] == "orchestrator_session_start"
     ]
     assert starts == [codex.label, claude.label]
+
+
+def test_choosing_again_waits_until_the_previous_handoff_is_written(tmp_path):
+    codex = MainAgentChoice(AgentKind.CODEX, "gpt-6.2-sol", "medium")
+    opus = MainAgentChoice(AgentKind.CLAUDE, "claude-opus-5-5", "medium")
+    sonnet = dataclasses.replace(opus, model="claude-sonnet-5-5")
+    live = LiveTrial("展示")
+    live.update(usb_1p_confirmed=True)
+    live.main_agent = codex
+    factories = {
+        codex: FakeSessionFactory([[[], []]]),
+        opus: FakeSessionFactory([[[], [], []]]),
+        sonnet: FakeSessionFactory([[[]]]),
+    }
+    harness = make_exhibit_harness(tmp_path, live, factories)
+    harness.start()
+    try:
+        assert wait_until(lambda: len(factories[codex].sent(0)) == 1)
+        live.main_agent = opus
+        deliver(factories[codex].sessions[0], reply_events())
+        assert wait_until(lambda: len(factories[opus].sent(0)) == 1)
+        live.main_agent = sonnet
+        # 前の引き継ぎを書いている間は、opus のセッションのまま続ける
+        deliver(factories[opus].sessions[0], reply_events())
+        assert wait_until(lambda: len(factories[opus].sent(0)) == 2)
+        assert not factories[sonnet].sessions
+
+        deliver(
+            factories[codex].sessions[0],
+            reply_events("城門を確認済み\n```json\n{}\n```"),
+        )
+        assert wait_until(lambda: factories[codex].sessions[0].close_grace)
+        deliver(factories[opus].sessions[0], reply_events())
+        assert wait_until(lambda: len(factories[sonnet].sent(0)) == 1)
+        assert "城門を確認済み" in factories[sonnet].sent(0)[0].text
+    finally:
+        harness.finish()
+    assert not harness.reasons
 
 
 def test_overlapping_rotations_cancel_old_summary_and_keep_recent_decisions(tmp_path):

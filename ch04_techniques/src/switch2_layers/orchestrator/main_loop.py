@@ -716,6 +716,10 @@ class OrchestratorMainLoop:
             **({"agent": agent.label} if agent is not None else {}),
         )
         if parts.live is not None:
+            previous = parts.live.snapshot().main_agent
+            if agent is not None and previous is not None and previous != agent:
+                # 前のエージェントの判断と思考時間を、新しいエージェントの見出しの下に出さない
+                parts.live.update(message="", main_last_thinking_seconds=None)
             parts.live.update(session_number=number, main_agent=agent)
         return session
 
@@ -739,9 +743,15 @@ class OrchestratorMainLoop:
         return choice
 
     def _should_rotate(self, session: _OpenSession) -> bool:
-        """使用量がしきい値を超えたか、選ばれているエージェントの設定がセッションを始めたときから変わったなら True。"""
+        """使用量がしきい値を超えたか、選ばれているエージェントの設定がセッションを始めたときから変わったなら True。
+
+        設定の変更による交代は、前の交代の引き継ぎを書き終えるまで待つ (エージェントとモデルを続けて変えたときに、
+        書きかけの引き継ぎを捨てないため)。
+        """
         if session.usage_tokens > self.settings.rotate_tokens:
             return True
+        if self._handoffs is not None and self._handoffs.writing:
+            return False
         live = self.parts.live
         return (
             live is not None
