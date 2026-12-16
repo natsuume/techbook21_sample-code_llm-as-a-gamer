@@ -81,6 +81,7 @@ import functools
 import os
 import sys
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 
 from switch2_remote.bluetooth_radio import reset_bluetooth_radio
@@ -141,6 +142,7 @@ from switch2_layers.orchestrator.initial_instruction import (
     load_initial_instruction,
 )
 from switch2_layers.orchestrator.live_trial import LiveTrial
+from switch2_layers.orchestrator.main_agent_choice import MainAgentChoice
 from switch2_layers.safety.safety_assembly import build_safety_assembly
 from switch2_layers.safety.safety_types import SafetyChecker
 from switch2_layers.settings import (
@@ -1235,15 +1237,18 @@ def _run_delegate_command(settings: RunSettings, args: argparse.Namespace) -> in
     if args.live_view:
         from switch2_layers.orchestrator.live_web import open_live_monitor
 
-        harness, model = {
-            AgentKind.CLAUDE: ("Claude Code", ORCHESTRATOR_MODEL),
-            AgentKind.CODEX: ("Codex", settings.codex_model),
+        model = {
+            AgentKind.CLAUDE: ORCHESTRATOR_MODEL,
+            AgentKind.CODEX: settings.codex_model,
         }[settings.agent]
         return open_live_monitor(
             instruction,
             functools.partial(_play_delegate, settings),
             count_game_overs=settings.safety is SafetyKind.JEV,
-            agent_label=f"{harness} · {model} · effort {settings.orchestrator_effort}",
+            main_agent=MainAgentChoice(
+                settings.agent, model, settings.orchestrator_effort
+            ),
+            codex_model=settings.codex_model,
             decision_models=decision_models,
             **({"adjustments_enabled": True} if settings.delegate_adjustments else {}),
             **({"conditions_enabled": True} if settings.delegate_conditions else {}),
@@ -1259,6 +1264,13 @@ def _run_delegate_command(settings: RunSettings, args: argparse.Namespace) -> in
 def _play_delegate(
     settings: RunSettings, instruction: str | None, live: LiveTrial | None = None
 ) -> int:
+    if live and live.main_agent:
+        # 画面で選んだエージェントを、run.jsonl の start の行に残す
+        choice = live.main_agent
+        codex_model = (
+            choice.model if choice.agent is AgentKind.CODEX else settings.codex_model
+        )
+        settings = replace(settings, agent=choice.agent, codex_model=codex_model)
     if live:
         # 安全の監視と委任の要求は別のスレッドから送るため、送り先 (HTTP のクライアント) も別に作る
         safety = build_safety_assembly(

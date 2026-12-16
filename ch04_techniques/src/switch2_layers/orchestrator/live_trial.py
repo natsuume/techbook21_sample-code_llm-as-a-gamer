@@ -16,6 +16,7 @@ from switch2_layers.orchestrator.decision_model_switch import DecisionModelKind
 from switch2_layers.orchestrator.decision_types import Action, DelegateStart
 from switch2_layers.orchestrator.delegate_adjustment import AdjustmentSwitch
 from switch2_layers.orchestrator.live_exhibit import ExhibitNote, input_label
+from switch2_layers.orchestrator.main_agent_choice import MainAgentChoice
 from switch2_layers.orchestrator.turn_input import action_to_json
 from switch2_layers.records.operation_log import OperationEvent
 from switch2_layers.safety.safety_types import SafetyDetection
@@ -55,6 +56,7 @@ class LiveSnapshot:
     jev_last_thinking_seconds: float | None = None
     reason: str = ""
     session_number: int | None = None
+    main_agent: MainAgentChoice | None = None  # 今のセッションを始めたときの設定
     turn: str = ""
     message: str = ""
     genre: str = ""
@@ -104,6 +106,9 @@ class LiveTrial:
         self.game_name = game_name
         self.adjustments = AdjustmentSwitch()
         self.decision_model = DecisionModelKind.JEV
+        # 選ばれている主ループのエージェント。主ループがターンの終わりに読み、今のセッションと違えば入れ替える。
+        # None なら起動引数の設定を使う
+        self.main_agent: MainAgentChoice | None = None
         self.conditions_enabled = False
         self.execution_conditions_enabled = False
         self.condition_revision = 0

@@ -153,6 +153,7 @@ class CodexMainLoopSession:
     find_native_dir     Codex 本体のディレクトリーを探す関数 (既定 find_native_codex_dir。テストでは偽物)
     startup_timeout_s   起動を待つ上限 (実時間の秒)
     monotonic           起動の上限を測る時計 (既定 time.monotonic。主ループの時計はテストで進まないため別にする)
+    fast                スレッドを Fast モードで始めるか
     start・send_turn_in_background・read・close は 1 つのスレッド (主ループ) から呼ぶ。
     """
 
@@ -167,6 +168,7 @@ class CodexMainLoopSession:
         find_native_dir: Callable[[int], Path | None] = find_native_codex_dir,
         startup_timeout_s: float = CODEX_STARTUP_TIMEOUT_S,
         monotonic: Callable[[], float] = time.monotonic,
+        fast: bool = True,
     ) -> None:
         """属性を持つ。子プロセスはまだ起動しない。"""
         self.process = process
@@ -175,6 +177,7 @@ class CodexMainLoopSession:
         self.model = model
         self.instructions = instructions
         self.effort = effort
+        self.fast = fast
         self._find_native_dir = find_native_dir
         self._startup_timeout_s = startup_timeout_s
         self._monotonic = monotonic
@@ -210,7 +213,7 @@ class CodexMainLoopSession:
                 raise CodexStartError("could not send initialized to codex")
             native_dir = self._wait_for_native_dir(deadline)
             params = build_thread_start_params(
-                self.run_dir, self.model, self.instructions, native_dir
+                self.run_dir, self.model, self.instructions, native_dir, self.fast
             )
             response = self._request_and_wait(THREAD_START_METHOD, params, deadline)
             thread_id = thread_id_of_start_response(response)
@@ -407,6 +410,7 @@ class CodexMainLoopSessionFactory:
     find_native_dir        Codex 本体のディレクトリーを探す関数 (既定 find_native_codex_dir)
     startup_timeout_s      起動を待つ上限 (実時間の秒。既定 CODEX_STARTUP_TIMEOUT_S)
     monotonic              起動の上限を測る時計 (既定 time.monotonic)
+    fast                   スレッドを Fast モードで始めるか (既定 True)
     """
 
     paths: RunPaths
@@ -422,6 +426,7 @@ class CodexMainLoopSessionFactory:
     find_native_dir: Callable[[int], Path | None] = find_native_codex_dir
     startup_timeout_s: float = CODEX_STARTUP_TIMEOUT_S
     monotonic: Callable[[], float] = time.monotonic
+    fast: bool = True
 
     def create(self, number: int, stream_path: Path) -> CodexMainLoopSession:
         """codex app-server 1 つ (モジュールの docstring の「作る」) を、起動せずに作って返す。
@@ -454,4 +459,5 @@ class CodexMainLoopSessionFactory:
             find_native_dir=self.find_native_dir,
             startup_timeout_s=self.startup_timeout_s,
             monotonic=self.monotonic,
+            fast=self.fast,
         )

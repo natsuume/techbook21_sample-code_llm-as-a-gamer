@@ -38,6 +38,16 @@
         <option value="decisions" data-key="OPENAI_API_KEY">Decisions API</option>
       </select>
       <small id="decision-model-detail">次の要求から切り替わります</small>
+      <label for="main-agent-kind">方針を決めるエージェント</label>
+      <select id="main-agent-kind" aria-describedby="main-agent-detail" disabled>
+        <option value="codex">Codex</option>
+        <option value="claude">Claude Code</option>
+      </select>
+      <label for="main-model">エージェントのモデル</label>
+      <select id="main-model" aria-describedby="main-agent-detail" disabled></select>
+      <label for="main-fast">Codex の Fast モード</label>
+      <input id="main-fast" type="checkbox" aria-describedby="main-agent-detail" disabled>
+      <small id="main-agent-detail"></small>
       <button id="open-notes" aria-haspopup="dialog" disabled>メモ一覧</button>
       <button id="open-switch" aria-haspopup="dialog" hidden disabled>ゲームを切り替え</button>
       <button id="stop" popovertarget="exhibit-tools" popovertargetaction="hide" hidden disabled>試行を終了</button>

@@ -39,7 +39,11 @@ CODEX_MODELS: tuple[str, ...] = (
 
 def exhibit_models(codex_model: str) -> dict[AgentKind, tuple[str, ...]]:
     """「展示操作」に並べるモデルを、エージェントごとに返す。Codex は codex_model (--codex-model の値) を先頭に置く。"""
-    raise NotImplementedError
+    others = tuple(model for model in CODEX_MODELS if model != codex_model)
+    return {
+        AgentKind.CLAUDE: CLAUDE_MODELS,
+        AgentKind.CODEX: (codex_model, *others),
+    }
 
 
 @dataclass(frozen=True)
@@ -61,4 +65,7 @@ class MainAgentChoice:
 
         セッションの始め方を決める値をすべて含むため、同じなら、セッションを入れ替えなくてよい。
         """
-        raise NotImplementedError
+        parts = [AGENT_LABELS[self.agent], self.model, f"effort {self.effort}"]
+        if self.agent is AgentKind.CODEX and self.fast:
+            parts.append("Fast")
+        return " · ".join(parts)
