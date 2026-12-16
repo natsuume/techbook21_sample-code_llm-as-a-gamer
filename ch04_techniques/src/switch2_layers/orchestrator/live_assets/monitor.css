@@ -129,6 +129,13 @@ body[data-layout="direct"] .agents { grid-template-areas: "moves main-input" "mo
 #tasks b { display: inline-block; padding-inline: .28em; border-radius: .25em; font-size: .84em; line-height: 1.35; vertical-align: .04em; }
 .instruction-type { color: light-dark(#354862, #dceaff); background: light-dark(#e7eef8, #33445b); }
 .caution { color: light-dark(#734000, #ffe2a6); background: light-dark(#fff0c7, #594319); }
+.macro .condition-state { padding: .05em .42em; border-radius: .25em; font-size: .8rem; min-width: 4.6em; text-align: center; }
+.macro.unavailable span { color: var(--muted); }
+#tasks .condition-state { min-width: 6.6em; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.condition-state.met { color: #fff; background: light-dark(#0b6b4b, #1c7f5c); }
+.condition-state.unmet { color: var(--muted); background: var(--well); box-shadow: inset 0 0 0 1px var(--line); }
+.condition-state.unknown { color: light-dark(#734000, #ffe2a6); background: light-dark(#fff0c7, #594319); }
+#tasks .unavailable { color: var(--muted); }
 .change-log { grid-column: 1 / -1; }
 #changes > div { display: grid; align-items: baseline; grid-template-columns: 4.2em 3.2em minmax(0, 1fr); gap: .35rem; box-shadow: inset 0 -1px var(--rule); }
 #changes b { justify-self: start; padding-inline: .35em; border-radius: .25em; font-size: .85em; line-height: 1.35; color: var(--muted); background: var(--well); }

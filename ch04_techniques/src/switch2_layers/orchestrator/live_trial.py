@@ -6,6 +6,7 @@ import difflib
 import threading
 import time
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from itertools import islice
 from typing import TYPE_CHECKING
@@ -13,7 +14,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from switch2_layers.orchestrator.decision_model_switch import DecisionModelKind
-from switch2_layers.orchestrator.decision_types import Action, DelegateStart
+from switch2_layers.orchestrator.decision_types import (
+    Action,
+    DelegateChoice,
+    DelegateStart,
+)
 from switch2_layers.orchestrator.delegate_adjustment import AdjustmentSwitch
 from switch2_layers.orchestrator.live_exhibit import ExhibitNote, input_label
 from switch2_layers.orchestrator.main_agent_choice import MainAgentChoice
@@ -68,6 +73,10 @@ class LiveSnapshot:
     macros: dict[str, tuple[Action, ...]] = field(default_factory=dict)
     macro_descriptions: dict[str, str] = field(default_factory=dict)
     adjustable_macros: tuple[str, ...] = ()
+    # 条件付き候補 (when) と実行条件 (execute_when) を使う行動の数
+    condition_usage: tuple[int, int] = (0, 0)
+    # 今の指示での直近の条件判定 (DelegateRecord.conditions)。まだ判定していなければ None
+    condition_report: Mapping[str, object] | None = None
     macro_changes: tuple[str, ...] = ()
     change_history: tuple[tuple[float, str, str], ...] = ()
     recent_frames: FrameBatch = ()
@@ -97,6 +106,23 @@ class LiveSnapshot:
                 *self.main_images,
             )
         )
+
+
+def condition_rule_text(choice: DelegateChoice) -> str:
+    """行動 choice が使う条件を、指示の行の末尾に付ける文にする。条件を使わなければ空文字列。"""
+    return "".join(
+        f"〔{title}: "
+        + "・".join(
+            f"{name} {'成立' if expected else '不成立'}"
+            for name, expected in required.items()
+        )
+        + "〕"
+        for title, required in (
+            ("候補にする条件", choice.when),
+            ("実行する条件", choice.execute_when),
+        )
+        if required
+    )
 
 
 class LiveTrial:
@@ -270,6 +296,8 @@ class LiveTrial:
             elif record.adjustment and record.adjustment.get("labels"):
                 description = "・".join(record.adjustment["labels"])
             actions = self._state.macros.get(name) if name and not description else None
+            report = record.conditions or {}
+            preferred = report.get("preferred")
             self._decision_history.append(
                 {
                     "action": record.error or record.chosen,
@@ -278,12 +306,16 @@ class LiveTrial:
                     if actions is not None
                     else None,
                     "handling": record.handling,
+                    # 実行条件で繰り上げたときだけ、繰り上げる前の選択
+                    "promoted_from": preferred if preferred != name else None,
                     "model": record.model,
                     "sent": record.t_sent,
                     "received": record.t_received,
                 }
             )
             self._state = replace(self._state, decision=record)
+            if record.conditions is not None and record.handling != "ignored":
+                self._state = replace(self._state, condition_report=record.conditions)
             self._decision_count += 1
 
     def begin_main_turn(self, session: int, turn: int, comment: str) -> None:
@@ -420,11 +452,16 @@ class LiveTrial:
 
     def set_instructions(self, values: DelegateStart) -> None:
         lines = (
+            # 判定の様子がスクロールせずに見えるよう、条件を先頭に置く
+            *(
+                f"条件　{name}　{condition.question}"
+                for name, condition in values.conditions.items()
+            ),
             *(f"タスク　{line}" for line in values.tasks),
             *(f"注意　{line}" for line in values.cautions),
             f"待機　{values.none_description}",
             *(
-                f"行動　{choice.name}　{choice.description}"
+                f"行動　{choice.name}　{choice.description}{condition_rule_text(choice)}"
                 for choice in values.choices
             ),
         )
@@ -444,6 +481,12 @@ class LiveTrial:
             )
             self.update(
                 instructions=lines,
+                condition_usage=(
+                    sum(bool(choice.when) for choice in values.choices),
+                    sum(bool(choice.execute_when) for choice in values.choices),
+                ),
+                # 前の指示での判定を、新しい条件の結果として出さない
+                condition_report=None,
                 changes=changes,
                 macro_descriptions=descriptions,
                 adjustable_macros=adjustable,

@@ -259,28 +259,82 @@ function describeAction(action) {
   return action.name;
 }
 
-function renderInstructions(lines) {
-  const key = JSON.stringify(lines);
+function statePill({kind, text}) {
+  const state = document.createElement("b");
+  state.className = "condition-state " + kind;
+  state.textContent = text;
+  return state;
+}
+
+function instructionRow(type, text, pill) {
+  const row = document.createElement("p");
+  const label = document.createElement("b");
+  label.className = type === "注意" ? "caution" : "instruction-type";
+  label.textContent = type;
+  row.append(label, " ");
+  if (pill) {
+    row.append(statePill(pill), " ");
+    row.classList.toggle("unavailable", type === "行動" && pill.kind !== "met");
+  }
+  row.append(text);
+  return row;
+}
+
+function conditionPill(name, report) {
+  const value = report?.values?.[name];
+  if (value === undefined) return {kind: "unknown", text: "未判定"};
+  const score = report.scores?.[name];
+  const percent = score == null ? "" : " " + String(Math.round(score * 100)).padStart(3, "\u2007") + "%";
+  if (value === null) return {kind: "unknown", text: "不明" + percent};
+  return value ? {kind: "met", text: "成立" + percent} : {kind: "unmet", text: "不成立" + percent};
+}
+
+function choicePill(name, report) {
+  if (!report?.options) return null;
+  if (!report.options.includes(name)) return {kind: "unmet", text: "対象外"};
+  if (report.executable_options && !report.executable_options.includes(name)) return {kind: "unmet", text: "実行不可"};
+  return {kind: "met", text: "候補"};
+}
+
+// スイッチがオンでも、方針を決めるエージェントが条件を指示に書かなければ何も起きないことを見せる。
+function conditionSummary(next) {
+  const describe = (title, enabled, count) => title + " " +
+    (enabled ? "オン（" + (count ? count + " 個の行動が使用" : "使う行動なし") + "）" : "オフ");
+  const summary = describe("条件付き候補", next.conditions_enabled, next.condition_usage[0]) + " · " +
+    describe("実行条件で繰り上げ", next.execution_conditions_enabled, next.condition_usage[1]);
+  return next.condition_report?.error ? summary + " · 直近の判定に失敗" : summary;
+}
+
+function currentConditionReport(next) {
+  return next.conditions_enabled || next.execution_conditions_enabled ? next.condition_report : null;
+}
+
+function renderInstructions(next) {
+  const enabled = next.conditions_enabled || next.execution_conditions_enabled;
+  const report = currentConditionReport(next);
+  const key = JSON.stringify([next.instructions, next.condition_usage, report,
+    next.conditions_enabled, next.execution_conditions_enabled]);
   if (previousInstructions === key) return;
   previousInstructions = key;
-  const rows = lines.map(line => {
-    const row = document.createElement("p");
-    const match = /^(タスク|注意|待機|行動)　/.exec(line);
-    if (match) {
-      const label = document.createElement("b");
-      label.className = match[1] === "注意" ? "caution" : "instruction-type";
-      label.textContent = match[1];
-      row.append(label, " " + line.slice(match[0].length));
-    } else {
-      row.textContent = line;
-    }
-    return row;
-  });
+  const rows = [];
+  if (next.instructions.length && (enabled || next.instructions[0].startsWith("条件　"))) {
+    rows.push(instructionRow("判定", conditionSummary(next)));
+  }
+  for (const line of next.instructions) {
+    const [type, name] = line.split("　", 2);
+    let pill = null;
+    if (enabled && type === "条件") pill = conditionPill(name, report);
+    if (enabled && type === "行動") pill = choicePill(name, report);
+    rows.push(instructionRow(type, line.slice(type.length + 1), pill));
+  }
   el("tasks").replaceChildren(...(rows.length ? rows : ["委任待ち"]));
 }
 
 function renderMacros(next) {
-  const key = JSON.stringify([next.macros, next.macro_descriptions, next.adjustable_macros, next.adjustments_enabled, ownerNames.jev]);
+  const report = currentConditionReport(next);
+  // 今の委任の行動にだけ、直近の判定で候補になったかを付ける。
+  const choices = new Set(next.instructions.filter(line => line.startsWith("行動　")).map(line => line.split("　", 2)[1]));
+  const key = JSON.stringify([report?.options, report?.executable_options, [...choices], next.macros, next.macro_descriptions, next.adjustable_macros, next.adjustments_enabled, ownerNames.jev]);
   if (key !== previousMacros) {
     previousMacros = key;
     const rows = Object.entries(next.macros).map(([name, actions]) => {
@@ -295,6 +349,11 @@ function renderMacros(next) {
         ? next.macro_descriptions[name]
         : actions.map(describeAction).join(" → ") || "操作なし";
       row.append(title, detail);
+      const pill = choices.has(name) ? choicePill(name, report) : null;
+      if (pill) {
+        row.prepend(statePill(pill));
+        row.classList.toggle("unavailable", pill.kind !== "met");
+      }
       if (next.adjustable_macros.includes(name)) {
         const badge = document.createElement("b");
         badge.className = "macro-adjustment";
@@ -343,6 +402,7 @@ function renderHistory(next) {
     const text = document.createElement("span");
     text.append(model, action);
     if (description) text.append(": " + description);
+    if (d.promoted_from) text.append("（実行条件を満たさない " + d.promoted_from + " を見送り）");
     row.append(time, text);
     rows.prepend(row);
   }
@@ -451,7 +511,7 @@ function render(next) {
   setText("game-overs", next.game_overs === null ? "計測なし" : String(next.game_overs));
   renderActivity(next);
   setText("message", next.message || "応答待ち");
-  renderInstructions(next.instructions);
+  renderInstructions(next);
   const changes = JSON.stringify(next.change_history);
   if (changes !== previousChanges) {
     previousChanges = changes;

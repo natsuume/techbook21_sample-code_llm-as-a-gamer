@@ -4,6 +4,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from http.client import HTTPConnection, RemoteDisconnected
 from shutil import copytree
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from switch2_layers.orchestrator.decision_types import (
     WaitAction,
 )
 from switch2_layers.orchestrator.delegate_adjustment import read_adjustment
+from switch2_layers.orchestrator.delegate_conditions import Condition
 from switch2_layers.orchestrator.delegate_record import DelegateRecord
 from switch2_layers.orchestrator.live_web import LiveMonitor, LiveServer
 from switch2_layers.orchestrator.main_agent_choice import AgentKind, MainAgentChoice
@@ -882,6 +884,66 @@ def test_decision_model_is_shared_between_tabs_and_kept_for_the_next_trial():
         assert trial.decision_model is DecisionModelKind.JEV
         # 切り替えの要求は、試行の開始・終了の要求として扱われない
         assert client.get("/api/state").json()["phase"] == "running"
+
+
+def test_conditions_of_the_delegation_and_their_latest_results_are_shown():
+    monitor = LiveMonitor(None, lambda _, trial: trial.stop_requested.wait(5), False)
+    conditions = {"chip": Condition("チップがあるか"), "full": Condition("満タンか")}
+    choices = (
+        DelegateChoice("slash", "斬る", when={"chip": True}),
+        DelegateChoice("reload", "補充する", when={"chip": False, "full": True}),
+        DelegateChoice("fire", "撃つ", execute_when={"full": False}),
+    )
+    report = {
+        "scores": {"chip": 0.1, "full": 0.9},
+        "values": {"chip": False, "full": True},
+        "options": ["none", "reload", "fire", "return_control"],
+        "executable_options": ["none", "reload", "return_control"],
+        "preferred": "fire",
+        "usage": {"input_tokens": 1},
+    }
+    started = DelegateRecord(
+        1.0, 1.5, (1.0,), {}, "reload", "started", None, None, conditions=report
+    )
+    with serve(monitor) as client:
+        assert monitor.start(0, "", "展示")
+        trial = monitor.trial
+        state = client.get("/api/state").json()
+        assert state["condition_usage"] == [0, 0]
+        assert state["condition_report"] is None
+
+        trial.set_instructions(
+            DelegateStart(("進む",), (), choices, conditions=conditions)
+        )
+        state = client.get("/api/state").json()
+        assert "条件　chip　チップがあるか" in state["instructions"]
+        rule = "〔候補にする条件: chip 不成立・full 成立〕"
+        assert f"行動　reload　補充する{rule}" in state["instructions"]
+        assert "行動　fire　撃つ〔実行する条件: full 不成立〕" in state["instructions"]
+        assert "+ 条件　full　満タンか" in state["changes"]
+        assert state["condition_usage"] == [2, 1]
+        assert state["condition_report"] is None
+
+        # 使わなかった応答の判定は出さない
+        trial.record_decision(replace(started, handling="ignored"))
+        assert client.get("/api/state").json()["condition_report"] is None
+        trial.record_decision(started)
+        trial.record_decision(
+            DelegateRecord(2.0, 2.5, (2.0,), {}, "reload", "started", None, None)
+        )
+        state = client.get("/api/state").json()
+        shown = {
+            key: report[key] for key in report if key not in ("preferred", "usage")
+        }
+        assert state["condition_report"] == {**shown, "error": None}
+        history = [row["promoted_from"] for row in state["decision_history"]]
+        assert history == ["fire", "fire", None]
+
+        # 指示が変わったら、前の指示での判定を消す
+        trial.set_instructions(DelegateStart(("戻る",), (), choices[:1]))
+        state = client.get("/api/state").json()
+        assert state["condition_usage"] == [1, 0]
+        assert state["condition_report"] is None
 
 
 def test_start_mode_of_the_form_reaches_the_agent_and_is_not_carried_over():
