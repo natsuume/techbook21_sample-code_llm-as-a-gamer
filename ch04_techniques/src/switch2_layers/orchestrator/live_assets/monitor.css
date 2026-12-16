@@ -184,7 +184,8 @@ dialog::backdrop { background: light-dark(rgb(22 32 49 / 48%), rgb(5 10 18 / 68%
 #safety-frame { display: block; width: 100%; max-height: 48dvh; object-fit: contain; }
 #start-form { display: grid; gap: .5em; }
 #start-form label { margin-top: .4em; font-weight: 600; }
-input, textarea { width: 100%; padding: .6em; border: 1px solid var(--line); border-radius: 5px; background: light-dark(#f7fafb, #10181c); color: inherit; }
+#start-mode-detail { min-height: 2lh; color: var(--muted); }
+input, textarea, #start-mode { width: 100%; padding: .6em; border: 1px solid var(--line); border-radius: 5px; background: light-dark(#f7fafb, #10181c); color: inherit; }
 textarea { resize: vertical; }
 .actions { justify-content: end; margin-top: .5em; }
 /* 履歴のうち、今選んでいるモデルと違うモデルが選んだ行にだけ、モデルの名前を付ける。 */

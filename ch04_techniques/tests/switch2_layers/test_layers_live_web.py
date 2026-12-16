@@ -1,6 +1,7 @@
 import asyncio
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.client import HTTPConnection, RemoteDisconnected
@@ -25,6 +26,7 @@ from switch2_layers.orchestrator.delegate_adjustment import read_adjustment
 from switch2_layers.orchestrator.delegate_record import DelegateRecord
 from switch2_layers.orchestrator.live_web import LiveMonitor, LiveServer
 from switch2_layers.orchestrator.main_agent_choice import AgentKind, MainAgentChoice
+from switch2_layers.orchestrator.start_mode import START_MODE_INSTRUCTIONS, StartMode
 from switch2_layers.safety.safety_types import SafetyDetection
 
 
@@ -207,7 +209,9 @@ def test_web_tabs_share_one_trial_and_close_waits_for_cleanup():
     first, second = (instruction for _, instruction in workers)
     assert first.endswith("最初の試行") and "展示ゲーム" in first
     assert live_web.PLAYER_INSTRUCTION in first
-    assert second == live_web.PLAYER_INSTRUCTION
+    assert second == "\n\n".join(
+        [live_web.PLAYER_INSTRUCTION, START_MODE_INSTRUCTIONS[StartMode.CONTINUE]]
+    )
     assert not monitor.start(2, "終了後")
 
 
@@ -878,6 +882,41 @@ def test_decision_model_is_shared_between_tabs_and_kept_for_the_next_trial():
         assert trial.decision_model is DecisionModelKind.JEV
         # 切り替えの要求は、試行の開始・終了の要求として扱われない
         assert client.get("/api/state").json()["phase"] == "running"
+
+
+def test_start_mode_of_the_form_reaches_the_agent_and_is_not_carried_over():
+    instructions = []
+
+    def play(instruction, trial):
+        instructions.append(instruction)
+        assert trial.close_game_requested.wait(5)
+        assert trial.confirm_software_closed(trial.snapshot().input_revision)
+        return 0
+
+    monitor = LiveMonitor(None, play, False)
+    with serve(monitor) as client:
+
+        def request(path, generation, **fields):
+            body = {"generation": generation, "instruction": "", "game_name": "展示"}
+            return client.post(path, json={**body, **fields}).status_code
+
+        def wait_for_trial(generation):
+            deadline = time.monotonic() + 5
+            while len(instructions) < generation and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+        assert request("/api/start", 0, start_mode="erase") == 400
+        assert request("/api/start", 0, start_mode="new_keep") == 204
+        wait_for_trial(1)
+        assert request("/api/switch", 1, start_mode="new_overwrite") == 204
+        wait_for_trial(2)
+        assert request("/api/switch", 2) == 204
+        wait_for_trial(3)
+    modes = (StartMode.NEW_KEEP, StartMode.NEW_OVERWRITE, StartMode.CONTINUE)
+    for instruction, mode in zip(instructions, modes, strict=True):
+        assert "「展示」をプレイしてください。" in instruction
+        for other, text in START_MODE_INSTRUCTIONS.items():
+            assert (text in instruction) == (other is mode)
 
 
 def test_main_agent_is_shared_between_tabs_and_kept_for_the_next_trial():

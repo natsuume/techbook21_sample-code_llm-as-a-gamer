@@ -43,6 +43,7 @@ from switch2_layers.orchestrator.main_agent_choice import (
     MainAgentChoice,
     exhibit_models,
 )
+from switch2_layers.orchestrator.start_mode import START_MODE_INSTRUCTIONS, StartMode
 from switch2_layers.orchestrator.turn_input import action_to_json
 
 Play = Callable[[str | None, LiveTrial], int]
@@ -91,21 +92,34 @@ class LiveMonitor:
         self.execution_conditions_enabled = False
         self.trial: LiveTrial | None = None
         self.worker: threading.Thread | None = None
-        self.next_game: tuple[str, str] | None = None
+        # 次のゲームの (初期指示, ソフト名, 始め方)
+        self.next_game: tuple[str, str, StartMode] | None = None
         self.ended: float | None = None
         self.closing = False
 
-    def start(self, generation: int, instruction: str, game_name: str = "") -> bool:
+    def start(
+        self,
+        generation: int,
+        instruction: str,
+        game_name: str = "",
+        start_mode: StartMode = StartMode.CONTINUE,
+    ) -> bool:
         with self.lock:
             if self.closing or self.worker or generation != self.generation:
                 return False
-            self._start_locked(instruction, game_name)
+            self._start_locked(instruction, game_name, start_mode)
             return True
 
     def _start_locked(
-        self, instruction: str, game_name: str, *, skip_controller_check: bool = False
+        self,
+        instruction: str,
+        game_name: str,
+        start_mode: StartMode,
+        *,
+        skip_controller_check: bool = False,
     ) -> None:
-        lines = [PLAYER_INSTRUCTION]
+        # 人が書いた初期指示を最後に置く
+        lines = [PLAYER_INSTRUCTION, START_MODE_INSTRUCTIONS[start_mode]]
         if instruction.strip():
             if game_name:
                 lines.append(f"プレイするソフトは「{game_name}」です。")
@@ -132,8 +146,16 @@ class LiveMonitor:
         self.generation += 1
         self.worker = worker
 
-    def switch(self, generation: int, instruction: str, game_name: str) -> bool:
-        return self._request_game_close(generation, (instruction, game_name))
+    def switch(
+        self,
+        generation: int,
+        instruction: str,
+        game_name: str,
+        start_mode: StartMode = StartMode.CONTINUE,
+    ) -> bool:
+        return self._request_game_close(
+            generation, (instruction, game_name, start_mode)
+        )
 
     def stop(self, generation: int) -> bool:
         return self._request_game_close(generation)
@@ -190,7 +212,7 @@ class LiveMonitor:
             return True
 
     def _request_game_close(
-        self, generation: int, next_game: tuple[str, str] | None = None
+        self, generation: int, next_game: tuple[str, str, StartMode] | None = None
     ) -> bool:
         with self.lock:
             if (
@@ -723,12 +745,17 @@ class LiveHandler(BaseHTTPRequestHandler):
                 instruction.encode("utf-8")
                 game_name.encode("utf-8")
                 game_name = game_name.strip()
+                start_mode = StartMode(data.get("start_mode", StartMode.CONTINUE))
                 if self.path == "/api/switch":
                     if not game_name:
                         raise ValueError
-                    ok = self.server.monitor.switch(generation, instruction, game_name)
+                    ok = self.server.monitor.switch(
+                        generation, instruction, game_name, start_mode
+                    )
                 else:
-                    ok = self.server.monitor.start(generation, instruction, game_name)
+                    ok = self.server.monitor.start(
+                        generation, instruction, game_name, start_mode
+                    )
             elif self.path == "/api/decision-model":
                 model = DecisionModelKind(data.get("model"))
                 ok = self.server.monitor.set_decision_model(generation, model)

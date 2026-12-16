@@ -173,6 +173,13 @@
       <h2 id="dialog-title">試行を開始</h2>
       <label for="game-name">プレイするソフト名</label>
       <input id="game-name" type="text" maxlength="160" required autofocus>
+      <label for="start-mode">ゲームの始め方</label>
+      <select id="start-mode" aria-describedby="start-mode-detail">
+        <option value="continue">続きからも可</option>
+        <option value="new_keep">はじめから（上書きしない）</option>
+        <option value="new_overwrite">はじめから（上書き可）</option>
+      </select>
+      <small id="start-mode-detail"></small>
       <label for="instruction">初期指示</label>
       <textarea id="instruction" rows="4" placeholder="空欄の場合は、指定したゲームをプレイします。"></textarea>
       <p id="start-error" role="alert" hidden></p>
