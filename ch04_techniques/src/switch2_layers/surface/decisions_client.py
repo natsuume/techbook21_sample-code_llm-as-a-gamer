@@ -10,6 +10,8 @@ https://developers.openai.com/api/reference/resources/decisions/methods/create�
 問いは choice を choice に、noul を predicate にする。box に当たる型は無い。
 失敗は Jev と同じ jev_client.JevError にする (呼び出し側が、どちらのモデルの失敗も同じに扱えるように)。
 回答の拒否 (refusal) も失敗にする。確率 0 として扱うと、安全の監視が「危険な画面ではない」と読み違えるため。
+Fast モードの指定 (service_tier) は送れない。/v1/decisions は、値に依らず 400 (Unknown parameter) を返す
+(2026-12-17 に確認)。
 """
 
 import base64
