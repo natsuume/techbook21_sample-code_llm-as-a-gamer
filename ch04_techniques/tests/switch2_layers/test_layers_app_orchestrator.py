@@ -1277,9 +1277,18 @@ def test_live_trial_observes_applied_updates_and_real_jev_input_and_stops(tmp_pa
     live = LiveTrial()
     sent = []
     update = 'タスクを変更する。\n```json\n{"delegate":{"action":"update","tasks":["前に進む"]}}\n```'
+    # 画像の無いターンの usb_first は確認として扱われないため、最初のフレームが保存されるまで wait で待つ
+    wait_for_image = '画像を待つ。\n```json\n{"controller_check":"wait"}\n```'
     confirmed = '左端は USB の 1P。\n```json\n{"controller_check":"usb_first"}\n```'
     claude = RepeatingClaude(
-        [DELEGATE_START_REPLY, confirmed, DELEGATE_START_REPLY, update, WAIT_REPLY]
+        [
+            DELEGATE_START_REPLY,
+            wait_for_image,
+            confirmed,
+            DELEGATE_START_REPLY,
+            update,
+            WAIT_REPLY,
+        ]
     )
     jev = ChoosingJev(["press_x"], before_answer=lambda: sent.append(live.snapshot()))
     sender = FakeSender()
@@ -1312,11 +1321,16 @@ def test_live_trial_observes_applied_updates_and_real_jev_input_and_stops(tmp_pa
     state = live.snapshot()
     assert state.usb_1p_confirmed and sender.pressed("B")
     inputs = [input_text(message) for message in claude.first_inputs()]
-    assert all("展示用のソフトを起動" not in text for text in inputs[:2])
+    assert all("展示用のソフトを起動" not in text for text in inputs[:3])
     assert "ゲーム開始前の USB 1P 確認" in inputs[0]
-    assert "展示用のソフトを起動" in inputs[2]
+    assert "展示用のソフトを起動" in inputs[3]
     turns = read_rows(root / "orchestrator" / "turns.jsonl")
-    assert [row["outcome"] for row in turns[:3]] == ["invalid", "applied", "applied"]
+    assert [row["outcome"] for row in turns[:4]] == [
+        "invalid",
+        "applied",
+        "applied",
+        "applied",
+    ]
     assert not state.delegated
     assert not state.main_thinking
     assert any(line.startswith("- タスク　") for line in state.changes)
