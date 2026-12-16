@@ -939,7 +939,20 @@ def test_conditions_of_the_delegation_and_their_latest_results_are_shown():
         history = [row["promoted_from"] for row in state["decision_history"]]
         assert history == ["fire", "fire", None]
 
+        # 同じ指示で委任し直したときと、設定を変えたときも、前の判定を消す
+        same = DelegateStart(("進む",), (), choices, conditions=conditions)
+        for change in (
+            lambda: trial.set_instructions(same),
+            lambda: trial.set_conditions(True),
+            lambda: trial.set_decision_model(DecisionModelKind.DECISIONS),
+        ):
+            trial.record_decision(started)
+            assert trial.snapshot().condition_report is not None
+            change()
+            assert trial.snapshot().condition_report is None
+
         # 指示が変わったら、前の指示での判定を消す
+        trial.record_decision(started)
         trial.set_instructions(DelegateStart(("戻る",), (), choices[:1]))
         state = client.get("/api/state").json()
         assert state["condition_usage"] == [1, 0]

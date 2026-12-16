@@ -302,7 +302,7 @@ function conditionSummary(next) {
     (enabled ? "オン（" + (count ? count + " 個の行動が使用" : "使う行動なし") + "）" : "オフ");
   const summary = describe("条件付き候補", next.conditions_enabled, next.condition_usage[0]) + " · " +
     describe("実行条件で繰り上げ", next.execution_conditions_enabled, next.condition_usage[1]);
-  return next.condition_report?.error ? summary + " · 直近の判定に失敗" : summary;
+  return currentConditionReport(next)?.error ? summary + " · 直近の判定に失敗" : summary;
 }
 
 function currentConditionReport(next) {

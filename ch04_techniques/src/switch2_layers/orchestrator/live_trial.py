@@ -430,7 +430,7 @@ class LiveTrial:
             self.adjustments.wake.set()
         # 前のモデルに渡した画像と思考時間を、替えた後のモデルのものとして画面に出さない
         self.update(jev_thinking=False)
-        self.update(images=(), jev_last_thinking_seconds=None)
+        self.update(images=(), jev_last_thinking_seconds=None, condition_report=None)
 
     def set_conditions(self, enabled: bool, *, execution: bool = False) -> None:
         with self.adjustments.lock:
@@ -449,8 +449,12 @@ class LiveTrial:
                 self.condition_history_revision += 1
             self.condition_revision += 1
             self.adjustments.wake.set()
+        # 前の設定での判定を、今の結果として出さない
+        self.update(condition_report=None)
 
     def set_instructions(self, values: DelegateStart) -> None:
+        # 前の委任や前の指示での判定を、今の結果として出さない
+        self.update(condition_report=None)
         lines = (
             # 判定の様子がスクロールせずに見えるよう、条件を先頭に置く
             *(
@@ -485,8 +489,6 @@ class LiveTrial:
                     sum(bool(choice.when) for choice in values.choices),
                     sum(bool(choice.execute_when) for choice in values.choices),
                 ),
-                # 前の指示での判定を、新しい条件の結果として出さない
-                condition_report=None,
                 changes=changes,
                 macro_descriptions=descriptions,
                 adjustable_macros=adjustable,
