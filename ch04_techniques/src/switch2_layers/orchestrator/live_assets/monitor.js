@@ -25,6 +25,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const phases = { idle: "開始待ち", running: "試行中", review: "安全監視・確認待ち", stopping: "ソフト終了中", switching: "ソフト終了中", finished: "試行終了" };
 const preview = el("preview");
 const dialog = el("start-dialog");
+const notesDialog = el("notes-dialog");
 const safetyDialog = el("safety-dialog");
 const safetyLabels = { online: "オンライン機能", purchase: "ショップ・購入・課金", system_settings: "本体設定・データ管理" };
 const [harness, ...modelDetails] = el("main-agent").textContent.split(" · ");
@@ -76,6 +77,7 @@ function setText(id, value) {
 }
 
 function controls() {
+  el("open-notes").disabled = !connected || !state?.generation;
   const active = ["running", "stopping", "switching", "review"].includes(state?.phase);
   for (const id of ["end-review", "continue-review"]) {
     el(id).disabled = !connected || pending || !state?.safety_alert;
@@ -322,6 +324,7 @@ function renderDirect(next) {
 function render(next) {
   if (state?.generation !== next.generation) {
     if (dialog.open) dialog.close();
+    if (notesDialog.open) notesDialog.close();
     preview.hidden = true;
     el("preview-hint").hidden = false;
     setText("preview-hint", "映像待機中");
@@ -551,6 +554,83 @@ preview.addEventListener("loadeddata", () => {
 });
 document.addEventListener("visibilitychange", syncPreview);
 window.addEventListener("pagehide", closeVideo);
+
+let notesRequest;
+let selectedNote;
+const noteDate = new Intl.DateTimeFormat("ja-JP", {dateStyle: "short", timeStyle: "short"});
+
+function beginNotesRequest() {
+  notesRequest?.abort();
+  notesRequest = new AbortController();
+  return notesRequest.signal;
+}
+
+async function showNote(name) {
+  const signal = beginNotesRequest();
+  selectedNote = name;
+  for (const button of el("notes-list").children) {
+    button.setAttribute("aria-current", String(button.dataset.name === name));
+  }
+  setText("note-name", name);
+  setText("note-content", "読み込み中…");
+  el("note-detail").scrollTop = 0;
+  try {
+    const url = "/trials/" + state.generation + "/notes?" + new URLSearchParams({name});
+    const response = await fetch(url, {signal});
+    if (!response.ok) throw new Error();
+    const content = await response.text();
+    if (!signal.aborted) setText("note-content", content || "このメモは空です。");
+  } catch {
+    if (!signal.aborted) setText("note-content", "本文を取得できませんでした。「更新」で読み直せます。");
+  }
+}
+
+async function loadNotes() {
+  const signal = beginNotesRequest();
+  const list = el("notes-list");
+  list.replaceChildren();
+  setText("note-name", "全文");
+  setText("note-content", "読み込み中…");
+  try {
+    const response = await fetch("/trials/" + state.generation + "/notes", {signal});
+    if (!response.ok) throw new Error();
+    const notes = await response.json();
+    if (signal.aborted) return;
+    if (!notes.length) {
+      selectedNote = null;
+      setText("note-content", "この試行にはまだメモがありません。");
+      return;
+    }
+    for (const {name, modified} of notes) {
+      const button = document.createElement("button");
+      button.dataset.name = name;
+      button.textContent = name;
+      const date = document.createElement("small");
+      date.textContent = noteDate.format(modified * 1000) + " 更新";
+      button.append(date);
+      button.addEventListener("click", () => showNote(name));
+      list.append(button);
+    }
+    showNote(notes.some(note => note.name === selectedNote) ? selectedNote : notes[0].name);
+  } catch {
+    if (!signal.aborted) setText("note-content", "一覧を取得できませんでした。「更新」で読み直せます。");
+  }
+}
+el("open-notes").addEventListener("click", () => {
+  el("exhibit-tools").hidePopover();
+  selectedNote = null;
+  notesDialog.showModal();
+  loadNotes();
+});
+el("refresh-notes").addEventListener("click", loadNotes);
+el("close-notes").addEventListener("click", () => notesDialog.close());
+notesDialog.addEventListener("close", () => {
+  notesRequest?.abort();
+  el("notes-list").replaceChildren();
+  setText("note-name", "全文");
+  setText("note-content", "");
+  if (!document.querySelector("dialog[open]")) el("show-tools").focus();
+});
 
 function openTrialForm(action) {
   formAction = action;

@@ -20,6 +20,8 @@ from switch2_layers.records.operation_log import OperationEvent
 from switch2_layers.safety.safety_types import SafetyDetection
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from switch2_layers.orchestrator.delegate_record import DelegateRecord
 
 FRAME_HISTORY_SIZE = 12
@@ -56,6 +58,7 @@ class LiveSnapshot:
     message: str = ""
     genre: str = ""
     exhibit_note: ExhibitNote | None = None
+    notes_dir: Path | None = None
     milestones: tuple[tuple[float, str], ...] = ()
     instructions: tuple[str, ...] = ()
     changes: tuple[str, ...] = ()

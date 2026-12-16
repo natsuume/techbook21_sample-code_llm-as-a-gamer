@@ -1,4 +1,5 @@
 import asyncio
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -43,6 +44,47 @@ def serve(monitor, agent_label="Codex · test-model · effort low"):
             server.shutdown()
             monitor.close()
             thread.join()
+
+
+def test_note_browser_lists_current_trial_and_returns_complete_text(tmp_path):
+    directory = tmp_path / "notes"
+    directory.mkdir()
+    ready = threading.Event()
+
+    def play(_, trial):
+        trial.update(notes_dir=directory)
+        ready.set()
+        trial.stop_requested.wait(10)
+        return 0
+
+    monitor = LiveMonitor(None, play, False)
+    with serve(monitor) as client:
+        assert monitor.start(0, "", "展示")
+        assert ready.wait(2)
+        url = "/trials/1/notes"
+        assert client.get(url).json() == []
+
+        name = "攻略/操作 + セーブ&再開.md"
+        path = directory / name
+        path.parent.mkdir()
+        content = "# 操作\n" + "- 選択してセーブ\n" * 10000 + "<b>末尾</b>\n"
+        path.write_text(content, encoding="utf-8")
+        (directory / "handoff.txt").touch()
+        os.utime(path, (100, 100))
+        (tmp_path / "outside.md").write_text("private", encoding="utf-8")
+        (directory / "secret.md").symlink_to(tmp_path / "outside.md")
+        (directory / "binary.jpg").touch()
+        entries = client.get(url).json()
+        assert [entry["name"] for entry in entries] == ["handoff.txt", name]
+        assert entries[1]["modified"] == 100
+        assert client.get(url, params={"name": name}).text == content
+        empty = client.get(url, params={"name": "handoff.txt"})
+        assert empty.status_code == 200 and empty.content == b""
+        for hidden in ["../outside.md", "secret.md", "binary.jpg", "missing.md"]:
+            assert client.get(url, params={"name": hidden}).status_code == 404
+        assert client.get("/trials/0/notes", params={"name": name}).status_code == 404
+        path.unlink()
+        assert client.get(url, params={"name": name}).status_code == 404
 
 
 def test_idle_web_connections_close_quietly_but_request_timeouts_are_logged(

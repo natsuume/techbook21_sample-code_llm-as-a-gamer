@@ -984,6 +984,8 @@ class LayersApp:
         clock = RunClock(parts.monotonic)
         paths = create_run_directory(settings.runs_dir, parts.local_now())
         create_empty_notes(paths)
+        if parts.live is not None:
+            parts.live.update(notes_dir=paths.notes_dir)
         if parts.initial_instruction is not None:
             write_initial_instruction(paths, parts.initial_instruction)
         run_log = RunLog(paths.run_log, clock)

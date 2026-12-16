@@ -53,6 +53,27 @@ class ExhibitNote:
     lines: tuple[str, ...]
 
 
+def list_exhibit_notes(
+    directory: Path, suffixes: tuple[str, ...] = (".md", ".txt")
+) -> list[tuple[int, str, int, Path]]:
+    """閲覧できるメモの更新時刻・相対名・サイズ・パスを新しい順に返す。"""
+    candidates = []
+    if directory.is_symlink():
+        return []
+    for name in list_note_files(directory):
+        if not name.lower().endswith(suffixes):
+            continue
+        path = resolve_note_file(directory, name)
+        if path is None:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        candidates.append((stat.st_mtime_ns, name, stat.st_size, path))
+    return sorted(candidates, reverse=True)
+
+
 class ExhibitNotes:
     """主ループのターン境界で最新の Markdown を読む。Web のポーリングではディスクに触れない。"""
 
@@ -61,20 +82,7 @@ class ExhibitNotes:
         self.latest: ExhibitNote | None = None
 
     def read(self, directory: Path) -> ExhibitNote | None:
-        if directory.is_symlink():
-            return None
-        candidates = []
-        for name in list_note_files(directory):
-            if not name.lower().endswith(".md"):
-                continue
-            path = resolve_note_file(directory, name)
-            if path is not None:
-                try:
-                    stat = path.stat()
-                    candidates.append((stat.st_mtime_ns, name, stat.st_size, path))
-                except OSError:
-                    continue
-        for modified, name, size, path in sorted(candidates, reverse=True):
+        for modified, name, size, path in list_exhibit_notes(directory, (".md",)):
             signature = (name, modified, size)
             if signature == self.signature:
                 return self.latest

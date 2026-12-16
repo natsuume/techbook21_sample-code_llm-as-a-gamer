@@ -32,6 +32,7 @@
         <option value="delegate">Jev 連携</option>
       </select>
       <small id="layout-detail" aria-live="polite"></small>
+      <button id="open-notes" aria-haspopup="dialog" disabled>メモ一覧</button>
       <button id="open-switch" aria-haspopup="dialog" hidden disabled>ゲームを切り替え</button>
       <button id="stop" popovertarget="exhibit-tools" popovertargetaction="hide" hidden disabled>試行を終了</button>
       <label for="adjustments">Jev の入力調整（実験）</label>
@@ -127,6 +128,20 @@
       </div>
     </div>
   </main>
+  <dialog id="notes-dialog" aria-labelledby="notes-heading">
+    <div class="notes-toolbar">
+      <h2 id="notes-heading">攻略メモ一覧</h2>
+      <button id="refresh-notes" type="button">更新</button>
+      <button id="close-notes" type="button" autofocus>閉じる</button>
+    </div>
+    <div class="notes-reader">
+      <nav id="notes-list" aria-label="メモ（更新が新しい順）"></nav>
+      <section id="note-detail" aria-labelledby="note-name" tabindex="0">
+        <h3 id="note-name">全文</h3>
+        <div id="note-content"></div>
+      </section>
+    </div>
+  </dialog>
   <dialog id="safety-dialog" role="alertdialog" aria-labelledby="safety-title" aria-describedby="safety-detail">
     <h2 id="safety-title">安全監視により操作を一時停止しました</h2>
     <p id="safety-detail"></p>

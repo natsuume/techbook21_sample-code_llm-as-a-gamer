@@ -13,12 +13,15 @@ from collections.abc import Callable
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote_plus
 
 from switch2_layers.frames.image_encoding import (
     encode_jpeg,
     nv12_to_bgr,
     shrink_to_width,
 )
+from switch2_layers.notes.note_reader import read_note_bytes
+from switch2_layers.orchestrator.live_exhibit import list_exhibit_notes
 from switch2_layers.orchestrator.live_trial import (
     DECISION_HISTORY_SIZE,
     LiveSnapshot,
@@ -470,6 +473,27 @@ class LiveHandler(BaseHTTPRequestHandler):
             trial.wait_for_preview(frame_number)
         self.wfile.write(b"--\r\n")
 
+    def serve_notes(self, generation: int, name: str | None) -> None:
+        state = self.server.monitor.snapshot(generation)
+        if state is None:
+            self.reply(404)
+            return
+        directory = state.notes_dir
+        entries = list_exhibit_notes(directory) if directory else []
+        if name is None:
+            notes = [
+                {"name": filename, "modified": modified / 1e9}
+                for modified, filename, _, _ in entries
+            ]
+            self.reply(200, json.dumps(notes).encode(), "application/json")
+            return
+        if directory and any(filename == name for _, filename, _, _ in entries):
+            content = read_note_bytes(directory, name)
+            if content is not None:
+                self.reply(200, content, "text/plain; charset=utf-8")
+                return
+        self.reply(404)
+
     def do_GET(self):
         if self.headers.get("Host") != self.server.authority:
             self.reply(403)
@@ -478,6 +502,11 @@ class LiveHandler(BaseHTTPRequestHandler):
         elif self.path in self.server.assets:
             body, mime = self.server.assets[self.path]
             self.reply(200, body, mime)
+        elif match := re.fullmatch(
+            r"/trials/([0-9]{1,18})/notes(?:\?name=([^&]*))?", self.path
+        ):
+            name = unquote_plus(match[2]) if match[2] is not None else None
+            self.serve_notes(int(match[1]), name)
         elif match := re.fullmatch(
             r"/api/state(?:\?generation=([0-9]{1,18})&after=([0-9]{1,18})(?:&main_after=([0-9]{1,18}))?)?",
             self.path,

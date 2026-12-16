@@ -163,6 +163,22 @@ body[data-layout="direct"] .agents { grid-template-areas: "moves main-input" "mo
 .batch-frames a span { position: absolute; bottom: 0; right: 0; padding-inline: .3em; background: #13212e; font-size: .8rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
 dialog { width: min(32rem, calc(100% - 2rem)); max-height: 90dvh; padding: 1.4rem; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: .85rem; box-shadow: 0 16px 48px #10192a40; }
 dialog::backdrop { background: light-dark(rgb(22 32 49 / 48%), rgb(5 10 18 / 68%)); }
+#notes-dialog { width: min(64rem, 96vw); height: min(38rem, 88dvh); padding: 0; }
+#notes-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.notes-toolbar { display: flex; align-items: center; gap: .5rem; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+.notes-toolbar h2 { flex: 1; }
+.notes-reader { display: grid; min-height: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+#notes-list, #note-detail { overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+#notes-list { padding: .5rem; background: var(--well); }
+#notes-list button { display: block; width: 100%; text-align: start; margin-bottom: .3rem; color: inherit; background: var(--panel); }
+#notes-list button[aria-current="true"] { border-color: var(--main-frame); box-shadow: inset .25rem 0 var(--main-frame); }
+#notes-list small { display: block; font-weight: 450; color: var(--muted); }
+#note-detail { padding: 1rem; }
+#note-name { color: inherit; font-size: 1.05rem; }
+#note-content { white-space: pre-wrap; line-height: 1.65; }
+@media (max-width: 650px) {
+  .notes-reader { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 2fr); }
+}
 #safety-dialog { border-color: light-dark(#a45c13, #e6a25e); }
 #safety-frame { display: block; width: 100%; max-height: 48dvh; object-fit: contain; }
 #start-form { display: grid; gap: .5em; }
