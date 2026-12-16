@@ -884,6 +884,39 @@ def test_decision_model_is_shared_between_tabs_and_kept_for_the_next_trial():
         assert client.get("/api/state").json()["phase"] == "running"
 
 
+def test_switching_the_decision_model_keeps_the_model_of_past_decisions():
+    models = (DecisionModelKind.JEV, DecisionModelKind.DECISIONS)
+    monitor = LiveMonitor(
+        None,
+        lambda _, trial: trial.stop_requested.wait(5),
+        False,
+        decision_models=models,
+    )
+    with serve(monitor) as client:
+        assert monitor.start(0, "", "展示")
+        trial = monitor.trial
+        trial.update(jev_thinking=True, request_t=1.0, images=((1.0, b"jpeg"),))
+        trial.update(jev_thinking=False)
+        trial.record_decision(
+            DelegateRecord(
+                1.0, 1.2, (1.0,), None, "attack", "started", None, None, model="jev"
+            )
+        )
+        trial.update(jev_thinking=True, request_t=2.0, images=((2.0, b"jpeg"),))
+        assert client.post(
+            "/api/decision-model", json={"generation": 1, "model": "decisions"}
+        ).is_success
+        # 切り替え前に送った要求の応答が、切り替えた後に返る
+        trial.update(jev_thinking=False)
+        state = client.get("/api/state").json()
+        assert state["decision_model_label"] == "Decisions API"
+        assert [row["model"] for row in state["decision_history"]] == ["jev"]
+        # 前のモデルに渡した画像と思考時間を、切り替え後のモデルのものとして出さない
+        assert state["images"] == []
+        assert not state["jev_thinking"]
+        assert state["jev_last_thinking_seconds"] is None
+
+
 @pytest.mark.parametrize("only", list(DecisionModelKind))
 def test_decision_model_without_an_api_key_cannot_be_selected(only):
     monitor = LiveMonitor(None, lambda *_: 0, False, decision_models=(only,))

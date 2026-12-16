@@ -32,7 +32,10 @@ from switch2_remote.controller_state import (
 from switch2_layers.frames.frame_buffer import CapturedFrame
 from switch2_layers.frames.latest_frames import LatestFrame
 from switch2_layers.hardware.pad_output import TAP_PRESS_S, TAP_RELEASE_GAP_S, PadOutput
-from switch2_layers.orchestrator.decision_model_switch import DecisionModelKind
+from switch2_layers.orchestrator.decision_model_switch import (
+    DecisionModelKind,
+    DecisionModelSwitch,
+)
 from switch2_layers.orchestrator.decision_types import (
     Action,
     Decision,
@@ -2988,6 +2991,47 @@ def test_answer_requested_before_a_decision_model_switch_is_ignored(
     h.wait_pressed({"B"})
     wait_delegate_rows(h, rows + 1)
     assert delegate_rows(h)[-1]["model"] == "decisions"
+
+
+def test_one_delegate_evaluation_uses_the_model_selected_at_its_start(
+    tmp_path, cleanups
+):
+    from switch2_layers.orchestrator.delegate_conditions import Condition
+
+    live = LiveTrial()
+    live.set_conditions(True)
+    h = make_delegate_harness(tmp_path, cleanups, live=live)
+    sent_to = []
+
+    class Recorder:
+        def __init__(self, model):
+            self.model = model
+
+        def ask(self, *args):
+            sent_to.append(self.model)
+            return h.jev.ask(*args)
+
+    switch = DecisionModelSwitch(
+        {model: Recorder(model.value) for model in DecisionModelKind},
+        lambda: live.decision_model,
+    )
+    h.controller._parts = dataclasses.replace(h.controller._parts, jev=switch)
+    h.controller.apply(
+        Decision(
+            macros_set=DELEGATE_MACROS,
+            delegate=delegate_start(
+                choices=(ATTACK, GUARD), conditions={"ready": Condition("点灯中か")}
+            ),
+        )
+    )
+    h.wait_request(1)
+    live.set_decision_model(DecisionModelKind.DECISIONS)
+    h.jev.respond(JevAnswers(choices={}, nouls={"ready": 0.9}, boxes={}))
+    h.jev.respond(answer(h.wait_request(2), attack=0.9))
+    wait_delegate_rows(h, 1)
+    assert sent_to[:2] == ["jev", "jev"]
+    row = delegate_rows(h)[0]
+    assert row["model"] == "jev" and row["handling"] == "ignored"
 
 
 def test_adjustment_failure_returns_control_at_existing_error_limit(tmp_path, cleanups):

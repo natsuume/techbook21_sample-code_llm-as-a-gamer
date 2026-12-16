@@ -192,6 +192,7 @@ from switch2_layers.orchestrator.action_executor import (
     PrimitiveAction,
     expand_actions,
 )
+from switch2_layers.orchestrator.decision_model_switch import DecisionModelSwitch
 from switch2_layers.orchestrator.decision_types import (
     Action,
     Decision,
@@ -1148,9 +1149,14 @@ class OrchestratorController:
         switches = self._parts.live or delegate_settings
         presentation = switches.conditions_enabled
         execution = switches.execution_conditions_enabled
+        asker = self._parts.jev
+        if isinstance(asker, DecisionModelSwitch):
+            # 条件の判定と行動の選択を、記録する model と同じモデルに送る
+            asker = asker.current()
         thread = threading.Thread(
             target=self._send_delegate_request,
             args=(
+                asker,
                 delegation.values,
                 delegation.recent_picks(),
                 tuple(frames),
@@ -1172,6 +1178,7 @@ class OrchestratorController:
 
     def _send_delegate_request(
         self,
+        asker: MonitorAsker,
         values: DelegateStart,
         recent_picks: tuple[DelegatePick, ...],
         frames: tuple[CapturedFrame, ...],
@@ -1186,7 +1193,7 @@ class OrchestratorController:
         result: DelegateRequestResult | None = None
         try:
             result = ask_delegate(
-                self._parts.jev,
+                asker,
                 values,
                 recent_picks,
                 frames,

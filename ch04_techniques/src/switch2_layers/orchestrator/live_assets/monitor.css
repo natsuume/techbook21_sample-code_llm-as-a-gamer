@@ -187,6 +187,10 @@ dialog::backdrop { background: light-dark(rgb(22 32 49 / 48%), rgb(5 10 18 / 68%
 input, textarea { width: 100%; padding: .6em; border: 1px solid var(--line); border-radius: 5px; background: light-dark(#f7fafb, #10181c); color: inherit; }
 textarea { resize: vertical; }
 .actions { justify-content: end; margin-top: .5em; }
+/* 履歴のうち、今選んでいるモデルと違うモデルが選んだ行にだけ、モデルの名前を付ける。 */
+.row-model { display: none; margin-right: .45em; padding: .05em .42em; border-radius: .25em; background: var(--well); color: var(--muted); font-size: .86rem; }
+body[data-decision-model="jev"] [data-model="decisions"] .row-model,
+body[data-decision-model="decisions"] [data-model="jev"] .row-model { display: inline-block; }
 /* 「Decisions API」は「Jev」より長いため、名前の欄を広げて文字を小さくし、途中で切れないようにする。 */
 body[data-decision-model="decisions"] { --owner-width: clamp(12.5rem, 16vw, 14.5rem); }
 body[data-decision-model="decisions"] #owner-name { font-size: 1.05rem; }

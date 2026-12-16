@@ -79,7 +79,11 @@ class DecisionModelSwitch:
         images: Sequence[JevImage],
     ) -> JevAnswers:
         """選ばれている判断モデルの ask を 1 回呼ぶ。"""
-        return self.askers[self.selected()].ask(state, questions, images)
+        return self.current().ask(state, questions, images)
+
+    def current(self) -> ClosableAsker:
+        """今選ばれている判断モデルの送り先を返す (続けて送る要求を、途中で切り替わっても同じモデルに送るため)。"""
+        return self.askers[self.selected()]
 
     def close(self) -> None:
         """すべての送り先を閉じる。"""

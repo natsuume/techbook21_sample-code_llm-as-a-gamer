@@ -48,6 +48,10 @@ def test_each_request_goes_to_the_model_selected_at_that_time():
     assert switch.ask({"n": 2}, (), ()) is askers[DECISIONS].answers
     assert askers[JEV].requests == [({"n": 1}, (), ())]
     assert askers[DECISIONS].requests == [({"n": 2}, (), ())]
+    # 取り出した送り先は、その後に切り替えても変わらない
+    current = switch.current()
+    selected = JEV
+    assert current is askers[DECISIONS]
     switch.close()
     assert askers[JEV].closed and askers[DECISIONS].closed
 

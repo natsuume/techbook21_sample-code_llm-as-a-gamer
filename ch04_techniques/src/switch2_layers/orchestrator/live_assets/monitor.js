@@ -284,6 +284,10 @@ function renderHistory(next) {
     const time = document.createElement("small");
     time.textContent = d.received.toFixed(2) + " s";
     time.title = "要求 " + d.sent.toFixed(2) + " s";
+    const model = document.createElement("b");
+    model.className = "row-model";
+    model.textContent = [...el("decision-model").options].find(o => o.value === d.model)?.text || "";
+    row.dataset.model = d.model || "";
     const action = document.createElement("strong");
     action.textContent = d.action ?? "—";
     let description = d.description;
@@ -291,7 +295,7 @@ function renderHistory(next) {
     if (d.action === "none") description = "現在の操作を続ける";
     if (d.action === "return_control") description = "操作権の返却を要求";
     const text = document.createElement("span");
-    text.append(action);
+    text.append(model, action);
     if (description) text.append(": " + description);
     row.append(time, text);
     rows.prepend(row);

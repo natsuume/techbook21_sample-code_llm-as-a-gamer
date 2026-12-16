@@ -273,6 +273,7 @@ class LiveTrial:
                     if actions is not None
                     else None,
                     "handling": record.handling,
+                    "model": record.model,
                     "sent": record.t_sent,
                     "received": record.t_received,
                 }
@@ -390,6 +391,9 @@ class LiveTrial:
             # controller が委任の通し番号を進め、前の番号の応答を ignored にする
             self.condition_revision += 1
             self.adjustments.wake.set()
+        # 前のモデルに渡した画像と思考時間を、替えた後のモデルのものとして画面に出さない
+        self.update(jev_thinking=False)
+        self.update(images=(), jev_last_thinking_seconds=None)
 
     def set_conditions(self, enabled: bool, *, execution: bool = False) -> None:
         with self.adjustments.lock:
