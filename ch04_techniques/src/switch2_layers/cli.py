@@ -746,8 +746,16 @@ def add_delegate_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="委任型の試行をローカルWeb画面から開始・終了する (--mode delegate 専用)",
     )
-    group.add_argument("--delegate-conditions", action="store_true", help="Jev の条件付き候補を有効にする")
-    group.add_argument("--delegate-execution-conditions", action="store_true", help="Jev の実行条件による繰り上げを有効にする")
+    group.add_argument(
+        "--delegate-conditions",
+        action="store_true",
+        help="Jev の条件付き候補を有効にする",
+    )
+    group.add_argument(
+        "--delegate-execution-conditions",
+        action="store_true",
+        help="Jev の実行条件による繰り上げを有効にする",
+    )
     group.add_argument(
         "--delegate-adjustments",
         action="store_true",
@@ -1207,7 +1215,11 @@ def _run_delegate_command(settings: RunSettings, args: argparse.Namespace) -> in
             agent_label=f"{harness} · {model} · effort {settings.orchestrator_effort}",
             **({"adjustments_enabled": True} if settings.delegate_adjustments else {}),
             **({"conditions_enabled": True} if settings.delegate_conditions else {}),
-            **({"execution_conditions_enabled": True} if settings.delegate_execution_conditions else {}),
+            **(
+                {"execution_conditions_enabled": True}
+                if settings.delegate_execution_conditions
+                else {}
+            ),
         )
     return _play_delegate(settings, instruction)
 

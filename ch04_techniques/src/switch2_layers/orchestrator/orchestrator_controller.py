@@ -1110,7 +1110,11 @@ class OrchestratorController:
             cautions=list(values.cautions),
             choices=[choice.as_json() for choice in values.choices],
             none_description=values.none_description,
-            **({"conditions": {k: v.as_json() for k, v in values.conditions.items()}} if values.conditions else {}),
+            **(
+                {"conditions": {k: v.as_json() for k, v in values.conditions.items()}}
+                if values.conditions
+                else {}
+            ),
         )
 
     def _start_delegate_request_if_possible_locked(self) -> None:
@@ -1283,7 +1287,9 @@ class OrchestratorController:
                     daemon=True,
                 ).start()
                 return "adjusting"
-        answer = delegation.record_answer(result.probabilities, self._parts.clock.now(), result.eligible_names)
+        answer = delegation.record_answer(
+            result.probabilities, self._parts.clock.now(), result.eligible_names
+        )
         if answer.start_action is not None:
             macros = self._macros.snapshot()
             operations = expand_actions((MacroAction(answer.start_action),), macros)
@@ -1417,7 +1423,9 @@ class OrchestratorController:
                 and job.selection.probabilities is not None
             )
             delegation.record_answer(
-                job.selection.probabilities, self._parts.clock.now(), job.selection.eligible_names
+                job.selection.probabilities,
+                self._parts.clock.now(),
+                job.selection.eligible_names,
             )
             actions = list(job.macro)
             actions[job.choice.adjust.index] = result.press

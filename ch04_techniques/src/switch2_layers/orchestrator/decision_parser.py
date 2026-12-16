@@ -209,7 +209,14 @@ _MACROS_KEYS = ("set", "delete")
 _MONITOR_CREATE_KEYS = ("action", "name", "cases")
 _MONITOR_STOP_KEYS = ("action",)
 _CASE_KEYS = ("condition", "actions", "repeat")
-_DELEGATE_VALUE_KEYS = ("action", "tasks", "cautions", "choices", "none_description", "conditions")
+_DELEGATE_VALUE_KEYS = (
+    "action",
+    "tasks",
+    "cautions",
+    "choices",
+    "none_description",
+    "conditions",
+)
 _DELEGATE_STOP_KEYS = ("action",)
 _DELEGATE_CHOICE_KEYS = ("name", "description", "adjust", "when", "execute_when")
 _STICK_AXES = ("x", "y")
@@ -745,7 +752,9 @@ class _DelegateDecisionReader(_DecisionReader):
                 none_description=none_description,
                 conditions=rules if "conditions" in raw else None,
             )
-        return self.complete_start(raw, tasks, cautions, choices, none_description, rules)
+        return self.complete_start(
+            raw, tasks, cautions, choices, none_description, rules
+        )
 
     def complete_start(
         self,

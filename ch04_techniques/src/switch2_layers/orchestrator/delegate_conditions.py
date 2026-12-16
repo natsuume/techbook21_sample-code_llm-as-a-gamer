@@ -22,14 +22,20 @@ def condition_instructions(presentation: bool, execution: bool) -> str:
         "行動選択のたびに最新画像1枚で全条件をまとめて判定します。戦術の優先順位は行動選択に任せます。",
     ]
     if presentation:
-        lines.append('提示条件が有効です。choices の "when":{"ready":true} は条件成立時だけ候補を提示します。')
+        lines.append(
+            '提示条件が有効です。choices の "when":{"ready":true} は条件成立時だけ候補を提示します。'
+        )
     else:
         lines.append("提示条件 when はオフです。")
     if execution:
-        lines.append('実行条件が有効です。choices の "execute_when":{"ready":true} は候補を提示し、条件が不成立・不明なら同じ応答から実行可能な候補を繰り上げます。')
+        lines.append(
+            '実行条件が有効です。choices の "execute_when":{"ready":true} は候補を提示し、条件が不成立・不明なら同じ応答から実行可能な候補を繰り上げます。'
+        )
     else:
         lines.append("実行条件 execute_when はオフです。")
-    lines.append("各欄は省略可。false は偽を要求し、複数条件はすべて一致が必要です。条件は共有できます。初回は即時反映、以降は true_streak と false_streak（各既定1）で連続回数を指定できます。conditions は更新時に全体を置換、省略時は引き継ぎます。")
+    lines.append(
+        "各欄は省略可。false は偽を要求し、複数条件はすべて一致が必要です。条件は共有できます。初回は即時反映、以降は true_streak と false_streak（各既定1）で連続回数を指定できます。conditions は更新時に全体を置換、省略時は引き継ぎます。"
+    )
     return "\n" + "\n".join(lines) + "\n"
 
 

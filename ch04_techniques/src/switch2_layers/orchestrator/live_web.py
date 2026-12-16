@@ -110,7 +110,9 @@ class LiveMonitor:
                 self.trial.adjustments.set(enabled)
             return True
 
-    def set_conditions(self, generation: int, enabled: bool, *, execution: bool = False) -> bool:
+    def set_conditions(
+        self, generation: int, enabled: bool, *, execution: bool = False
+    ) -> bool:
         with self.lock:
             if self.closing or generation != self.generation:
                 return False

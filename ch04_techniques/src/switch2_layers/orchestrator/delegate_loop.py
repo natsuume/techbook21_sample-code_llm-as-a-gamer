@@ -143,7 +143,11 @@ class DelegateRequestResult:
 
     @property
     def eligible_names(self) -> tuple[str, ...]:
-        return self.option_names if self.executable_names is None else self.executable_names
+        return (
+            self.option_names
+            if self.executable_names is None
+            else self.executable_names
+        )
 
 
 @dataclass(frozen=True)
@@ -489,7 +493,10 @@ class ActiveDelegation:
         return self._failure_count
 
     def record_answer(
-        self, probabilities: Mapping[str, float], t: float, option_names: Sequence[str] | None = None
+        self,
+        probabilities: Mapping[str, float],
+        t: float,
+        option_names: Sequence[str] | None = None,
     ) -> DelegateAnswer:
         """答えのあった要求を記録し、どうするかを返す。t は行動を始める時刻 (今の時刻)。
 
@@ -506,7 +513,10 @@ class ActiveDelegation:
         提示した選択肢の確率が欠けていれば KeyError。呼び出し側は今の委任と同じ通し番号の結果を渡す。
         """
         chosen = choose_option(
-            probabilities, option_names if option_names is not None else delegate_option_names(self._values.choices)
+            probabilities,
+            option_names
+            if option_names is not None
+            else delegate_option_names(self._values.choices),
         )
         self._errors_in_a_row = 0
         self._chosen_counts[chosen] = self._chosen_counts.get(chosen, 0) + 1
@@ -565,7 +575,9 @@ def apply_delegate_update(
         tasks=values.tasks if update.tasks is None else update.tasks,
         cautions=values.cautions if update.cautions is None else update.cautions,
         choices=values.choices if update.choices is None else update.choices,
-        conditions=values.conditions if update.conditions is None else update.conditions,
+        conditions=values.conditions
+        if update.conditions is None
+        else update.conditions,
         none_description=(
             values.none_description
             if update.none_description is None

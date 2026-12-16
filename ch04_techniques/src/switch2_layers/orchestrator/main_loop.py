@@ -1004,7 +1004,10 @@ class OrchestratorMainLoop:
                 ):
                     self._write_turn(session, turn, None, None, TurnOutcome.STOPPED)
                     return _AppliedResult.NO_ACTIONS
-                if not live.snapshot().controller_check_pending and not turn.closing_game:
+                if (
+                    not live.snapshot().controller_check_pending
+                    and not turn.closing_game
+                ):
                     if turn.genre and not live.snapshot().genre:
                         live.update(genre=turn.genre)
                     if turn.milestone:

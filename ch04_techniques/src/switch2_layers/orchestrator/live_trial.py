@@ -87,7 +87,12 @@ class LiveSnapshot:
     def timeline_frames(self) -> dict[float, bytes]:
         """入力履歴に両モデルの直近の要求を加え、同じ撮影時刻を1枚にまとめる。"""
         return dict(
-            (*self.images, *self.recent_frames, *self.recent_main_frames, *self.main_images)
+            (
+                *self.images,
+                *self.recent_frames,
+                *self.recent_main_frames,
+                *self.main_images,
+            )
         )
 
 
@@ -376,7 +381,11 @@ class LiveTrial:
 
     def set_conditions(self, enabled: bool, *, execution: bool = False) -> None:
         with self.adjustments.lock:
-            old = self.execution_conditions_enabled if execution else self.conditions_enabled
+            old = (
+                self.execution_conditions_enabled
+                if execution
+                else self.conditions_enabled
+            )
             if old == enabled:
                 return
             if execution:
