@@ -170,6 +170,7 @@ function controls() {
   el("start").disabled = !ready;
   el("instruction").readOnly = !ready;
   el("game-name").readOnly = !ready;
+  el("start-mode").disabled = !ready;
   el("cancel").disabled = pending;
   el("stop").hidden = !active;
   el("stop").disabled = !connected || pending || state?.phase !== "running";
@@ -516,6 +517,7 @@ async function command(action, decision) {
     } else if (action !== "stop") {
       body.instruction = el("instruction").value;
       body.game_name = el("game-name").value.trim();
+      body.start_mode = el("start-mode").value;
     }
     const response = await fetch("/api/" + action, {
       method: "POST",
@@ -714,6 +716,17 @@ notesDialog.addEventListener("close", () => {
   if (!document.querySelector("dialog[open]")) el("show-tools").focus();
 });
 
+const startModeDetails = {
+  continue: "セーブデータがあれば続きから遊びます。",
+  new_keep: "今あるセーブデータを残します。空いている枠が無いソフトでは、始められないことがあります。",
+  new_overwrite: "空いている枠が無ければ、今あるセーブデータに上書きします。上書きしたデータは元に戻せません。",
+};
+function selectStartMode(value) {
+  el("start-mode").value = value;
+  setText("start-mode-detail", startModeDetails[value]);
+}
+el("start-mode").addEventListener("change", event => selectStartMode(event.target.value));
+
 function openTrialForm(action) {
   formAction = action;
   const switching = action === "switch";
@@ -722,6 +735,8 @@ function openTrialForm(action) {
   el("game-name").value = switching ? "" : state.game_name;
   el("game-name").setCustomValidity("");
   el("instruction").value = switching ? "" : state.instruction;
+  // 前の試行の「上書き可」を、次の試行に引き継がない。
+  selectStartMode("continue");
   el("start-error").hidden = true;
   controls();
   dialog.showModal();
