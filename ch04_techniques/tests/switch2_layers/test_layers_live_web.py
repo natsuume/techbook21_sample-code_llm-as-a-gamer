@@ -912,6 +912,7 @@ def test_start_mode_of_the_form_reaches_the_agent_and_is_not_carried_over():
         wait_for_trial(2)
         assert request("/api/switch", 2) == 204
         wait_for_trial(3)
+        assert client.post("/api/stop", json={"generation": 3}).status_code == 204
     modes = (StartMode.NEW_KEEP, StartMode.NEW_OVERWRITE, StartMode.CONTINUE)
     for instruction, mode in zip(instructions, modes, strict=True):
         assert "「展示」をプレイしてください。" in instruction
