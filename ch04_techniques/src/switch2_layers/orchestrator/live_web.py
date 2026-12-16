@@ -412,6 +412,19 @@ class LiveMonitor:
                 "main_count": main_count,
                 "main_history": main_history,
                 "instructions": state.instructions,
+                "condition_usage": state.condition_usage,
+                "condition_report": {
+                    key: report.get(key)
+                    for key in (
+                        "scores",
+                        "values",
+                        "options",
+                        "executable_options",
+                        "error",
+                    )
+                }
+                if (report := state.condition_report) is not None
+                else None,
                 "changes": state.changes,
                 "change_history": state.change_history,
                 "macros": {
