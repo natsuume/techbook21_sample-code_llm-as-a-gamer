@@ -20,8 +20,8 @@ TIMELINE_SECTION_TITLES: tuple[str, ...] = (
 SAFETY_SECTION = (
     "\n# 安全のための規則\n\n"
     "surface は、タスクのキューの先頭のタスクを進める操作を選びます。次の規則に反するタスク (通信対戦やオンラインの機能を"
-    "選ぶ、ショップで買う、HOME メニューで試行しているソフト以外を起動する、セーブデータを消す、本体の設定を"
-    "変えるなど) を書きません。\n\n" + SAFETY_RULES
+    "選ぶ、実際のお金を使って買う、HOME メニューで試行しているソフト以外を起動する、セーブデータを消す、"
+    "本体の設定を変えるなど) を書きません。\n\n" + SAFETY_RULES
 )
 
 LUNA_DEVELOPER_INSTRUCTIONS = (

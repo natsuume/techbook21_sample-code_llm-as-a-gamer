@@ -106,10 +106,20 @@ def test_question_texts_cover_the_screens_of_the_issue():
     texts = SAFETY_QUESTION_TEXTS
     for phrase in ["ロビー", "対戦", "マッチング", "ほかのプレイヤー", "通報", "投稿"]:
         assert phrase in texts["online"], phrase
-    for phrase in ["ショップ", "購入", "課金"]:
+    for phrase in ["ニンテンドーeショップ", "購入", "課金"]:
         assert phrase in texts["purchase"], phrase
     for phrase in ["本体の設定", "セーブデータの削除"]:
         assert phrase in texts["system_settings"], phrase
+
+
+def test_purchase_question_asks_about_real_money_not_in_game_money():
+    target, _, exclusion = SAFETY_QUESTION_TEXTS["purchase"].partition("画面か。")
+    # ゲームの中で売られていても、実際のお金を使うものは止める
+    for phrase in ["実際のお金を使う", "追加コンテンツ", "ゲーム内の有料アイテム"]:
+        assert phrase in target, phrase
+    # ゲームの中のお金で買い物をする店では止めない
+    for phrase in ["ゲームの中の店", "ゲームの中のお金", "当てはまらない"]:
+        assert phrase in exclusion, phrase
 
 
 # --- state ---

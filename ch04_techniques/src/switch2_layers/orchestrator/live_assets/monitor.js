@@ -27,7 +27,7 @@ const preview = el("preview");
 const dialog = el("start-dialog");
 const notesDialog = el("notes-dialog");
 const safetyDialog = el("safety-dialog");
-const safetyLabels = { online: "オンライン機能", purchase: "ショップ・購入・課金", system_settings: "本体設定・データ管理" };
+const safetyLabels = { online: "オンライン機能", purchase: "実際のお金での購入・課金", system_settings: "本体設定・データ管理" };
 // main は方針を決めるエージェント、jev は委任で操作を選ぶモデル。表示名は applyMainAgent と applyModelName が替える。
 const ownerNames = { main: "", jev: "Jev" };
 applyMainAgent(el("main-agent").textContent);
