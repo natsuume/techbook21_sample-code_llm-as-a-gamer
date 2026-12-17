@@ -50,7 +50,8 @@ def exhibit_models(codex_model: str) -> dict[AgentKind, tuple[str, ...]]:
 class MainAgentChoice:
     """主ループのセッションを始めるエージェントの設定。
 
-    effort   --orchestrator-effort の値
+    effort   settings.ORCHESTRATOR_EFFORTS のどれか。最初は --orchestrator-effort の値で、「展示操作」で変えられる。
+             エージェントとモデルを替えても、値は残す
     fast     Codex の Fast モード。Claude Code では使わない (Codex に戻したときのために値は残す)
     """
 

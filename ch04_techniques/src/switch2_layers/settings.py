@@ -188,8 +188,10 @@ class RunMode(StrEnum):
 
 
 DEFAULT_RUN_MODE = RunMode.ADVISOR
-# --orchestrator-effort で選べる値 (主ループの Claude Code の --effort と、Codex の turn/start の effort に渡す。
-# Codex の既定のモデル gpt-6.2-sol は、この 5 つに対応している)
+# --orchestrator-effort と、ライブモニターの「展示操作」で選べる値 (主ループの Claude Code の --effort と、Codex の
+# turn/start の effort に渡す)。2026-12-17 に、claude 2.1.351 で、main_agent_choice.CLAUDE_MODELS のどのモデルも
+# xhigh と max でセッションを始められることを確かめた。main_agent_choice.CODEX_MODELS のモデルは、codex-cli 0.177.3 が
+# 取得したモデルの一覧 (~/.codex/models_cache.json) で、どれもこの 5 つに対応している
 ORCHESTRATOR_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 

@@ -1011,25 +1011,35 @@ def test_main_agent_is_shared_between_tabs_and_kept_for_the_next_trial():
         assert state["main_agent"] == {
             "agent": "codex",
             "model": "gpt-6.2-sol",
+            "effort": "medium",
             "fast": True,
         }
         assert state["main_agent_label"] == "Codex · gpt-6.2-sol · effort medium · Fast"
         assert "claude-opus-5-5" in state["main_agent_models"]["claude"]
+        assert state["main_agent_efforts"] == ["low", "medium", "high", "xhigh", "max"]
         assert not state["main_agent_pending"]
 
-        assert select(0, agent="codex", model="gpt-6.3-astra", fast=False) == 204
+        codex_body = {"model": "gpt-6.3-astra", "effort": "medium", "fast": False}
+        assert select(0, agent="codex", **codex_body) == 204
         assert monitor.start(0, "", "展示")
         trial = monitor.trial
         assert trial.main_agent.label == "Codex · gpt-6.3-astra · effort medium"
         trial.update(main_agent=trial.main_agent)  # 主ループがセッションを始めた
 
-        claude = {"agent": "claude", "model": "claude-sonnet-5-5", "fast": False}
+        claude = {
+            "agent": "claude",
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "fast": False,
+        }
         assert select(0, **claude) == 409
         for wrong in (
             {"agent": "gemini"},
             {"model": "gpt-6.2-sol"},
             {"model": None},
             {"fast": "true"},
+            {"effort": "ultra"},
+            {"effort": None},
         ):
             assert select(1, **{**claude, **wrong}) == 400
         assert select(1, **claude) == 204
@@ -1045,6 +1055,13 @@ def test_main_agent_is_shared_between_tabs_and_kept_for_the_next_trial():
         state = client.get("/api/state").json()
         assert state["main_agent_label"].startswith("Claude Code")
         assert not state["main_agent_pending"]
+
+        # effort だけを変えても、今のターンの後に交代する
+        assert select(1, **{**claude, "effort": "high"}) == 204
+        assert trial.main_agent.label == "Claude Code · claude-sonnet-5-5 · effort high"
+        state = client.get("/api/state").json()
+        assert state["main_agent"]["effort"] == "high"
+        assert state["main_agent_pending"]
 
 
 def test_switching_the_decision_model_keeps_the_model_of_past_decisions():

@@ -2682,7 +2682,7 @@ def test_live_view_runs_delegation_and_safety_on_the_decisions_api_without_jev_k
         assert decision_models == (DecisionModelKind.DECISIONS,)
         trial = live_web.LiveTrial()
         trial.set_decision_model(DecisionModelKind.DECISIONS)
-        trial.main_agent = MainAgentChoice(AgentKind.CODEX, "gpt-6.1-terra", "medium")
+        trial.main_agent = MainAgentChoice(AgentKind.CODEX, "gpt-6.1-terra", "xhigh")
         assert play("初期指示", trial) == 0
         return 0
 
@@ -2692,6 +2692,7 @@ def test_live_view_runs_delegation_and_safety_on_the_decisions_api_without_jev_k
     # 起動引数は Claude Code でも、画面で選んだエージェントで始める
     assert settings.agent is AgentKind.CODEX
     assert settings.codex_model == "gpt-6.1-terra"
+    assert settings.orchestrator_effort == "xhigh"
     assert recorded.clients == []
     for switch in (parts.monitor, parts.safety.client):
         assert list(switch.askers) == [DecisionModelKind.DECISIONS]

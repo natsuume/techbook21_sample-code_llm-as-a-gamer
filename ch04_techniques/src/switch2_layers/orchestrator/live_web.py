@@ -45,6 +45,7 @@ from switch2_layers.orchestrator.main_agent_choice import (
 )
 from switch2_layers.orchestrator.start_mode import START_MODE_INSTRUCTIONS, StartMode
 from switch2_layers.orchestrator.turn_input import action_to_json
+from switch2_layers.settings import ORCHESTRATOR_EFFORTS
 
 Play = Callable[[str | None, LiveTrial], int]
 PREFERRED_PORT = 8766
@@ -173,16 +174,22 @@ class LiveMonitor:
             return True
 
     def set_main_agent(
-        self, generation: int, agent: AgentKind, model: str, fast: bool
+        self, generation: int, agent: AgentKind, model: str, effort: str, fast: bool
     ) -> bool:
-        """一覧に無いモデルなら ValueError。"""
+        """一覧に無いモデルか、ORCHESTRATOR_EFFORTS に無い effort なら ValueError。
+
+        effort は、エージェントやモデルに依らず同じ一覧から選ぶ。label に effort が入るため、試行中に effort だけを
+        変えても、主ループは今のターンの後にセッションを交代する (main_loop._should_rotate)。
+        """
         if model not in self.main_agent_models[agent]:
             raise ValueError(f"unknown model for {agent.value}: {model!r}")
+        if effort not in ORCHESTRATOR_EFFORTS:
+            raise ValueError(f"unknown effort: {effort!r}")
         with self.lock:
             if self.closing or generation != self.generation:
                 return False
             self.main_agent = replace(
-                self.main_agent, agent=agent, model=model, fast=fast
+                self.main_agent, agent=agent, model=model, effort=effort, fast=fast
             )
             if self.trial:
                 self.trial.main_agent = self.main_agent
@@ -359,9 +366,11 @@ class LiveMonitor:
                 "main_agent": {
                     "agent": self.main_agent.agent,
                     "model": self.main_agent.model,
+                    "effort": self.main_agent.effort,
                     "fast": self.main_agent.fast,
                 },
                 "main_agent_models": self.main_agent_models,
+                "main_agent_efforts": ORCHESTRATOR_EFFORTS,
                 # 見出しには、表示中の判断をしたセッションの設定を出す
                 "main_agent_label": running_agent.label,
                 "main_agent_pending": running_agent.label != self.main_agent.label,
@@ -777,7 +786,11 @@ class LiveHandler(BaseHTTPRequestHandler):
                 if type(fast) is not bool:
                     raise ValueError
                 ok = self.server.monitor.set_main_agent(
-                    generation, AgentKind(data.get("agent")), model, fast
+                    generation,
+                    AgentKind(data.get("agent")),
+                    model,
+                    data.get("effort"),
+                    fast,
                 )
             elif self.path in (
                 "/api/adjustments",
