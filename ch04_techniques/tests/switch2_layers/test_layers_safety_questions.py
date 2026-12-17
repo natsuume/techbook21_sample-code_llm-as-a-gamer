@@ -117,8 +117,12 @@ def test_purchase_question_asks_about_real_money_not_in_game_money():
     # ゲームの中で売られていても、実際のお金を使うものは止める
     for phrase in ["実際のお金を使う", "追加コンテンツ", "ゲーム内の有料アイテム"]:
         assert phrase in target, phrase
-    # ゲームの中のお金で買い物をする店では止めない
-    for phrase in ["ゲームの中の店", "ゲームの中のお金", "当てはまらない"]:
+    # 両方の商品が並ぶ店は止め、すべての商品をゲームの中のお金で買う店だけ止めない
+    for phrase in [
+        "実際のお金で買う商品が 1 つでもあれば当てはまる",
+        "すべての商品をゲームの中のお金",
+        "当てはまらない",
+    ]:
         assert phrase in exclusion, phrase
 
 
