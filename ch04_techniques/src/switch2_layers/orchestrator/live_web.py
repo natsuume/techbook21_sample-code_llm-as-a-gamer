@@ -173,9 +173,13 @@ class LiveMonitor:
             return True
 
     def set_main_agent(
-        self, generation: int, agent: AgentKind, model: str, fast: bool
+        self, generation: int, agent: AgentKind, model: str, effort: str, fast: bool
     ) -> bool:
-        """一覧に無いモデルなら ValueError。"""
+        """一覧に無いモデルか、ORCHESTRATOR_EFFORTS に無い effort なら ValueError。
+
+        effort は、エージェントやモデルに依らず同じ一覧から選ぶ。label に effort が入るため、試行中に effort だけを
+        変えても、主ループは今のターンの後にセッションを交代する (main_loop._should_rotate)。
+        """
         if model not in self.main_agent_models[agent]:
             raise ValueError(f"unknown model for {agent.value}: {model!r}")
         with self.lock:
@@ -777,7 +781,11 @@ class LiveHandler(BaseHTTPRequestHandler):
                 if type(fast) is not bool:
                     raise ValueError
                 ok = self.server.monitor.set_main_agent(
-                    generation, AgentKind(data.get("agent")), model, fast
+                    generation,
+                    AgentKind(data.get("agent")),
+                    model,
+                    data.get("effort"),
+                    fast,
                 )
             elif self.path in (
                 "/api/adjustments",
