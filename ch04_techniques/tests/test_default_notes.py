@@ -64,7 +64,7 @@ def test_default_strategy_has_goal_levels_with_smallest_goal_learning_controls()
 def test_default_strategy_has_safety_limits():
     for phrase in (
         "通信対戦のソフト、オンラインに接続する機能、実際のお金を使う購入 (ニンテンドーeショップなど) を選ばない",
-        "ゲームの中のお金での買い物はしてよい",
+        "ゲームの中のお金 (購入済みの有料のゲーム内通貨を含む) での買い物はしてよい",
         "HOME メニューでは、試行しているソフト以外を起動しない",
         "セーブデータの削除と、本体の設定の変更をしない",
         "迷ったら何も押さない",
