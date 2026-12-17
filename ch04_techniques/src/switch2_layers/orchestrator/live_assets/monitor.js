@@ -95,8 +95,9 @@ function applyMainAgent(label) {
 function syncMainAgent() {
   const agent = el("main-agent-kind");
   const model = el("main-model");
+  const effort = el("main-effort");
   const fast = el("main-fast");
-  agent.disabled = model.disabled = fast.disabled = !connected || pending || !state;
+  agent.disabled = model.disabled = effort.disabled = fast.disabled = !connected || pending || !state;
   if (!state) return;
   const chosen = state.main_agent;
   const isCodex = chosen.agent === "codex";
@@ -106,8 +107,13 @@ function syncMainAgent() {
       model.dataset.agent = chosen.agent;
       model.replaceChildren(...state.main_agent_models[chosen.agent].map(name => new Option(name, name)));
     }
+    // effort はエージェントとモデルに依らず同じ一覧なので、最初の 1 回だけ並べる
+    if (!effort.options.length) {
+      effort.replaceChildren(...state.main_agent_efforts.map(name => new Option(name, name)));
+    }
     if (agent.value !== chosen.agent) agent.value = chosen.agent;
     if (model.value !== chosen.model) model.value = chosen.model;
+    if (effort.value !== chosen.effort) effort.value = chosen.effort;
     fast.checked = isCodex && chosen.fast;
   }
   const active = ["running", "review", "stopping", "switching"].includes(state.phase);
@@ -827,6 +833,7 @@ el("main-agent-kind").addEventListener("change", event => {
   chooseMainAgent({agent, model: state.main_agent_models[agent][0]});
 });
 el("main-model").addEventListener("change", event => chooseMainAgent({model: event.target.value}));
+el("main-effort").addEventListener("change", event => chooseMainAgent({effort: event.target.value}));
 el("main-fast").addEventListener("change", event => chooseMainAgent({fast: event.target.checked}));
 el("adjustments").addEventListener("change", event => command("adjustments", event.target.checked));
 el("conditions").addEventListener("change", event => command("conditions", event.target.checked));

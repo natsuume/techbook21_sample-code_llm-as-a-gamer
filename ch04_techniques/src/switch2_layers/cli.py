@@ -1270,7 +1270,12 @@ def _play_delegate(
         codex_model = (
             choice.model if choice.agent is AgentKind.CODEX else settings.codex_model
         )
-        settings = replace(settings, agent=choice.agent, codex_model=codex_model)
+        settings = replace(
+            settings,
+            agent=choice.agent,
+            codex_model=codex_model,
+            orchestrator_effort=choice.effort,
+        )
     if live:
         # 安全の監視と委任の要求は別のスレッドから送るため、送り先 (HTTP のクライアント) も別に作る
         safety = build_safety_assembly(
